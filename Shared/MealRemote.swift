@@ -74,6 +74,12 @@ enum MealRemote {
         return active
     }
 
+    /// 已经收到、但还没到那周的菜单（比如周末推来的下周菜单）
+    static var upcoming: RemoteMenu? {
+        guard let p = load(pendingKey), let s = p.startDate, s > MealPlan.weekStart(of: Date()) else { return nil }
+        return p
+    }
+
     /// 联网拿最新菜单；有变化返回 true
     @discardableResult
     static func update() async -> Bool {

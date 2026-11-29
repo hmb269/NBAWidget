@@ -12,6 +12,13 @@ struct MealPlanView: View {
     @State private var week = MealPlan.week
     @State private var editing: MealEditDay?
     @State private var syncText: String?
+    @State private var upcoming = MealPlan.upcoming
+
+    private static let md: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        return f
+    }()
 
     private var todayIndex: Int { MealPlan.index(for: now) }
     private var today: DayMenu { week[todayIndex] }
@@ -32,13 +39,22 @@ struct MealPlanView: View {
                 }
             }
 
+            if let next = upcoming {
+                CardSection(title: "下周菜单（\(Self.md.string(from: next.start)) 起自动换上）", footer: next.note) {
+                    ForEach(Array(next.days.enumerated()), id: \.offset) { i, day in
+                        if i > 0 { RowDivider() }
+                        dayRow(day, isToday: false, custom: false, editable: false)
+                    }
+                }
+            }
+
             IngredientLibraryCard()
 
             ClaudeCopyCard()
 
             MealWidgetStyleCard()
         }
-        .onAppear { now = Date(); week = MealPlan.week }
+        .onAppear { now = Date(); week = MealPlan.week; upcoming = MealPlan.upcoming }
         .task { await sync(manual: false) }
         .refreshable { await sync(manual: true) }
         .onChange(of: scenePhase) { _, phase in
@@ -57,11 +73,17 @@ struct MealPlanView: View {
         let changed = await MealRemote.update()
         now = Date()
         week = MealPlan.week
+        upcoming = MealPlan.upcoming
         if changed { WidgetCenter.shared.reloadAllTimelines() }
         if manual {
-            syncText = MealRemote.lastChecked.map { Date().timeIntervalSince($0) < 60 } == true
-                ? (changed ? "已换成 Claude 排的新菜单" : "已经是最新的菜单")
-                : "连不上 GitHub，用的是上次的菜单"
+            let ok = MealRemote.lastChecked.map { Date().timeIntervalSince($0) < 60 } == true
+            if !ok {
+                syncText = "连不上 GitHub，用的是上次的菜单"
+            } else if let u = upcoming {
+                syncText = "下周菜单已收到，\(Self.md.string(from: u.start)) 起换上"
+            } else {
+                syncText = changed ? "已换成 Claude 排的新菜单" : "已经是最新的菜单"
+            }
             try? await Task.sleep(for: .seconds(3))
             syncText = nil
         }
@@ -133,7 +155,7 @@ struct MealPlanView: View {
 
     // MARK: - 一周里的一天
 
-    private func dayRow(_ day: DayMenu, isToday: Bool, custom: Bool) -> some View {
+    private func dayRow(_ day: DayMenu, isToday: Bool, custom: Bool, editable: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(day.title).font(.subheadline.weight(.bold))
@@ -151,7 +173,9 @@ struct MealPlanView: View {
                         .foregroundStyle(.orange)
                 }
                 Spacer()
-                Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                if editable {
+                    Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                }
             }
             mealLine("午", day.lunch)
             mealLine("晚", day.dinner)
