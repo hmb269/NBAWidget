@@ -11,33 +11,18 @@ struct MealPlanView: View {
     @State private var now = Date()
     @State private var week = MealPlan.week
     @State private var editing: MealEditDay?
-    @State private var replacing = false
-    @State private var exporting = false
     @State private var syncText: String?
 
     private var todayIndex: Int { MealPlan.index(for: now) }
     private var today: DayMenu { week[todayIndex] }
 
     var body: some View {
-        PageScroll(title: "菜谱", subtitle: "今天\(today.title) · 两个肉菜一个青菜") {
-            claudeCard
+        PageScroll(title: "菜谱", subtitle: syncText ?? MealPlan.source) {
             todayCard
 
-            CardSection(title: "一周菜单", footer: "点某一天就能改那天的菜。蓝色是水产，橙色是肉，绿色是青菜（按菜名自动认）") {
-                HStack {
-                    Text("买的食材不一样？").font(.subheadline).foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        replacing = true
-                    } label: {
-                        Label("换食材", systemImage: "arrow.left.arrow.right")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .padding(.vertical, 10)
+            CardSection(title: "一周菜单", footer: "往下拉拿 Claude 排的新菜单。点某一天可以临时改（只管这一周）") {
                 ForEach(Array(week.enumerated()), id: \.offset) { i, day in
-                    RowDivider()
+                    if i > 0 { RowDivider() }
                     Button {
                         editing = MealEditDay(id: i)
                     } label: {
@@ -47,49 +32,9 @@ struct MealPlanView: View {
                 }
             }
 
-            CardSection(title: "每天固定") {
-                ForEach(Array(MealPlan.daily.enumerated()), id: \.offset) { i, item in
-                    if i > 0 { RowDivider() }
-                    labeledRow(item.0, item.1)
-                }
-            }
+            IngredientLibraryCard()
 
-            CardSection(title: "每顿怎么吃") {
-                ForEach(Array(MealPlan.mealRules.enumerated()), id: \.offset) { i, rule in
-                    if i > 0 { RowDivider() }
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(i + 1)").font(.subheadline.weight(.bold)).foregroundStyle(mealAccent)
-                        Text(rule).font(.subheadline)
-                    }
-                    .padding(.vertical, 10)
-                }
-            }
-
-            CardSection(title: "常用食材怎么吃") {
-                ForEach(Array(MealPlan.ingredients.enumerated()), id: \.offset) { i, item in
-                    if i > 0 { RowDivider() }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.0).font(.subheadline.weight(.semibold))
-                        Text(item.1).font(.subheadline)
-                        Text(item.2).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 10)
-                }
-            }
-
-            CardSection(title: "采购清单", footer: "一个人一周的量，家里几口人就乘几") {
-                ForEach(Array(MealPlan.shopping.enumerated()), id: \.offset) { i, item in
-                    if i > 0 { RowDivider() }
-                    labeledRow(item.0, item.1)
-                }
-            }
-
-            CardSection(title: "注意事项") {
-                ForEach(Array(MealPlan.tips.enumerated()), id: \.offset) { i, item in
-                    if i > 0 { RowDivider() }
-                    labeledRow(item.0, item.1)
-                }
-            }
+            ClaudeCopyCard()
 
             MealWidgetStyleCard()
         }
@@ -97,20 +42,15 @@ struct MealPlanView: View {
         .task { await sync(manual: false) }
         .refreshable { await sync(manual: true) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { now = Date() }
+            if phase == .active {
+                now = Date()
+                Task { await sync(manual: false) }
+            }
         }
         .sheet(item: $editing) { e in
             DayEditor(day: e.id, menu: week[e.id]) { week = MealPlan.week }
         }
-        .sheet(isPresented: $replacing) {
-            ReplaceIngredientSheet { week = MealPlan.week }
-        }
-        .sheet(isPresented: $exporting) {
-            ClaudeExportSheet()
-        }
     }
-
-    // MARK: - Claude
 
     /// 拿 Claude 排的新菜单
     private func sync(manual: Bool) async {
@@ -122,41 +62,9 @@ struct MealPlanView: View {
             syncText = MealRemote.lastChecked.map { Date().timeIntervalSince($0) < 60 } == true
                 ? (changed ? "已换成 Claude 排的新菜单" : "已经是最新的菜单")
                 : "连不上 GitHub，用的是上次的菜单"
+            try? await Task.sleep(for: .seconds(3))
+            syncText = nil
         }
-    }
-
-    private var claudeCard: some View {
-        let remote = MealRemote.menu(for: now)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.headline)
-                    .foregroundStyle(Color(red: 0.85, green: 0.55, blue: 0.40))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(remote == nil ? "让 Claude 帮你排菜" : MealPlan.source)
-                        .font(.subheadline.weight(.semibold))
-                    Text(syncText ?? remote?.note ?? "把这周菜单和餐后血糖发给 Claude，它排好会直接更新到这里和小组件")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            Button {
-                exporting = true
-            } label: {
-                Label("发给 Claude", systemImage: "paperplane.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .glassButton()
-            Text("Claude 改好后，在这页往下拉一下就能更新")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(24)
     }
 
     // MARK: - 今天
@@ -273,16 +181,6 @@ struct MealPlanView: View {
             result = result + Text(d.name).foregroundColor(d.kind.color)
         }
         return result
-    }
-
-    private func labeledRow(_ title: String, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title).font(.subheadline.weight(.semibold))
-                .frame(width: 78, alignment: .leading)
-            Text(text).font(.subheadline).foregroundStyle(Color.primary.opacity(0.9))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 10)
     }
 }
 
