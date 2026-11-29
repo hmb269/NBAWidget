@@ -51,6 +51,8 @@ struct MealPlanView: View {
 
             IngredientLibraryCard()
 
+            MealHistoryCard()
+
             ClaudeCopyCard()
 
             MealWidgetStyleCard()

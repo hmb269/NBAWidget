@@ -109,6 +109,9 @@ struct IngredientLibraryCard: View {
                 .padding(.vertical, 10)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .ingredientLibraryChanged)) { _ in
+            items = IngredientStore.load()
+        }
         .alert("加\(adding?.rawValue ?? "")", isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             TextField("食材名，比如 排骨", text: $newName)
             Button("加") { add() }
@@ -171,6 +174,12 @@ struct ClaudeCopyCard: View {
     @State private var range: Range = MealPlan.index(for: Date()) >= 4 ? .next : .rest
     @State private var note = ""
     @State private var copied = false
+    @State private var withHistory = true
+    @State private var history: String?
+
+    private var fullText: String {
+        Self.text(range: range, note: note, history: withHistory ? history : nil)
+    }
 
     var body: some View {
         CardSection(title: "让 Claude 排菜", footer: "复制后到 Claude 里粘贴（或直接分享到 Claude App）。Claude 排好会推到 App，回到这页往下拉就更新，不用重装") {
@@ -183,10 +192,17 @@ struct ClaudeCopyCard: View {
             TextField("补充一句（可不填），比如 周三不在家吃", text: $note)
                 .padding(.vertical, 10)
 
+            if history != nil {
+                RowDivider()
+                Toggle("带上血糖记录里我平时吃的菜", isOn: $withHistory)
+                    .font(.subheadline)
+                    .padding(.vertical, 8)
+            }
+
             RowDivider()
             HStack(spacing: 12) {
                 Button {
-                    UIPasteboard.general.string = Self.text(range: range, note: note)
+                    UIPasteboard.general.string = fullText
                     copied = true
                 } label: {
                     Label(copied ? "已复制" : "复制食材库", systemImage: copied ? "checkmark" : "doc.on.doc")
@@ -194,7 +210,7 @@ struct ClaudeCopyCard: View {
                         .frame(maxWidth: .infinity)
                 }
                 .glassButton()
-                ShareLink(item: Self.text(range: range, note: note)) {
+                ShareLink(item: fullText) {
                     Label("分享", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
@@ -204,6 +220,9 @@ struct ClaudeCopyCard: View {
             .padding(.vertical, 10)
         }
         .onChange(of: range) { _, _ in copied = false }
+        .onChange(of: withHistory) { _, _ in copied = false }
+        // 血糖记录只在打开页面时整理一次，打字时不重算
+        .task { history = MealHistory.textForClaude() }
         .onChange(of: note) { _, _ in if copied { copied = false } }
     }
 
@@ -220,7 +239,7 @@ struct ClaudeCopyCard: View {
         return f
     }()
 
-    static func text(range: Range, note: String) -> String {
+    static func text(range: Range, note: String, history: String?) -> String {
         let items = IngredientStore.load()
         let have = items.filter(\.available)
         let now = Date()
@@ -243,6 +262,11 @@ struct ClaudeCopyCard: View {
         }
         let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !n.isEmpty { out.append("补充：" + n) }
+        if let history {
+            out.append("")
+            out.append(history)
+            out.append("请参考我平时真做的这些菜和搭配来排，餐后偏高的少排。")
+        }
         return out.joined(separator: "\n")
     }
 }
