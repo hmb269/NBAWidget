@@ -21,6 +21,9 @@ targets:
       properties:
         CFBundleDisplayName: 阿波
         CFBundleName: 阿波
+        CFBundleURLTypes:
+          - CFBundleURLName: com.hmb269.nbawidget
+            CFBundleURLSchemes: [abo]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
