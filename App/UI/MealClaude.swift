@@ -6,14 +6,26 @@ import SwiftUI
 // 2. Claude 排好的菜单写进 GitHub 的 menu/menu.json，App 和小组件自己去拿（见 MealRemote）
 
 enum MealExport {
-    private static func fmt(_ f: String) -> DateFormatter {
+    // DateFormatter 建一次就留着（每次新建很慢）
+    private static func make(_ f: String) -> DateFormatter {
         let d = DateFormatter()
         d.locale = Locale(identifier: "zh_CN")
         d.dateFormat = f
         return d
     }
+    private static let fFull = make("yyyy-MM-dd EEE HH:mm")
+    private static let fDay = make("M/d")
+    private static let fRec = make("M/d EEE HH:mm")
+    private static func fmt(_ f: String) -> DateFormatter {
+        switch f {
+        case "yyyy-MM-dd EEE HH:mm": return fFull
+        case "M/d": return fDay
+        default: return fRec
+        }
+    }
 
-    static func text(request: String) -> String {
+    /// 打开页面时整理一次：菜单 + 血糖（打字时不再重复算）
+    static func context() -> String {
         let now = Date()
         let week = MealPlan.week
         let custom = MealStore.customDays(weekOf: now)
@@ -49,7 +61,7 @@ enum MealExport {
                     line += " · 记的食材：" + foods.joined(separator: "、")
                 } else if r.date >= thisWeek, tag.contains("午餐后") || tag.contains("晚餐后") {
                     // 这周的餐后血糖，没记食材就按菜单推一下
-                    let d = MealPlan.week[MealPlan.index(for: r.date)]
+                    let d = week[MealPlan.index(for: r.date)]
                     let meal = tag.contains("午餐后") ? d.lunch : d.dinner
                     line += " · 按菜单应该吃的：" + meal.dishes.map(\.name).joined(separator: "、")
                 }
@@ -58,11 +70,13 @@ enum MealExport {
             }
         }
 
-        out.append("")
-        out.append("我的要求：" + request.trimmingCharacters(in: .whitespacesAndNewlines))
-        out.append("")
-        out.append("（给 Claude：菜单文件在 GitHub hmb269/NBAWidget 的 menu/menu.json，格式见 menu/README.md，改好推到 main，App 下拉刷新就能看到。）")
         return out.joined(separator: "\n")
+    }
+
+    /// 拼上要求：只是接字符串，很快
+    static func text(request: String, context: String) -> String {
+        context + "\n\n我的要求：" + request.trimmingCharacters(in: .whitespacesAndNewlines)
+            + "\n\n（给 Claude：菜单文件在 GitHub hmb269/NBAWidget 的 menu/menu.json，格式见 menu/README.md，改好推到 main，App 下拉刷新就能看到。）"
     }
 }
 
@@ -70,6 +84,7 @@ struct ClaudeExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var request = "这周买了：\n\n帮我按买到的食材排下周的午餐和晚餐，排好更新到阿波 App。"
     @State private var copied = false
+    @State private var context = ""
 
     private let quick = [
         ("排下周", "这周买了：\n\n帮我按买到的食材排下周的午餐和晚餐，排好更新到阿波 App。"),
@@ -77,7 +92,7 @@ struct ClaudeExportSheet: View {
         ("看看吃得怎么样", "帮我看看这周吃得怎么样，结合餐后血糖说说哪些菜要少吃，需要的话直接调整菜单。"),
     ]
 
-    private var text: String { MealExport.text(request: request) }
+    private var text: String { MealExport.text(request: request, context: context) }
 
     var body: some View {
         NavigationStack {
@@ -116,8 +131,8 @@ struct ClaudeExportSheet: View {
                     Text("分享面板里选 Claude；或者复制后打开 Claude 粘贴。Claude 改好菜单后，回到菜谱页往下拉一下就会更新")
                 }
 
-                Section("会发过去的内容") {
-                    Text(text)
+                Section("会一起发过去的数据") {
+                    Text(context.isEmpty ? "整理中…" : context)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -130,7 +145,8 @@ struct ClaudeExportSheet: View {
                     Button("完成") { dismiss() }.bold()
                 }
             }
-            .onChange(of: request) { _, _ in copied = false }
+            .onChange(of: request) { _, _ in if copied { copied = false } }
+            .task { if context.isEmpty { context = MealExport.context() } }
         }
         .preferredColorScheme(.dark)
     }
