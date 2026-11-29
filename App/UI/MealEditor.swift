@@ -4,7 +4,7 @@ import WidgetKit
 #if !LITE
 // 菜谱编辑：改某一天的菜、一键把一周里的某样食材换成另一样
 
-struct EditDay: Identifiable {
+struct MealEditDay: Identifiable {
     let id: Int   // 0 = 周一
 }
 

@@ -10,7 +10,7 @@ struct MealPlanView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var now = Date()
     @State private var week = MealPlan.week
-    @State private var editing: EditDay?
+    @State private var editing: MealEditDay?
     @State private var replacing = false
 
     private var todayIndex: Int { MealPlan.index(for: now) }
@@ -36,7 +36,7 @@ struct MealPlanView: View {
                 ForEach(Array(week.enumerated()), id: \.offset) { i, day in
                     RowDivider()
                     Button {
-                        editing = EditDay(id: i)
+                        editing = MealEditDay(id: i)
                     } label: {
                         dayRow(day, isToday: i == todayIndex, custom: MealStore.isCustom(i))
                     }
@@ -115,7 +115,7 @@ struct MealPlanView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(mealAccent)
                 Button {
-                    editing = EditDay(id: todayIndex)
+                    editing = MealEditDay(id: todayIndex)
                 } label: {
                     Image(systemName: "pencil.circle.fill").font(.title3)
                 }
