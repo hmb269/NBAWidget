@@ -56,6 +56,8 @@ struct MealPlanView: View {
 
             DishLibraryCard()
 
+            NutritionRankCard()
+
             ClaudeCopyCard()
 
             MealHistoryCard()
