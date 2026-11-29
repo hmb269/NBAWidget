@@ -1,5 +1,6 @@
 import WidgetKit
 import SwiftUI
+import AppIntents
 
 // 今日菜单小组件：显示今天午餐和晚餐的三个菜（两肉一青菜）。
 // 下午两点前重点显示午餐，之后重点显示晚餐；零点自动换到第二天。点一下打开 App 的「菜谱」页。
@@ -37,13 +38,71 @@ struct MealProvider: TimelineProvider {
     }
 }
 
+// MARK: - 点一下切换周几 / 点其他地方刷新
+
+/// 小组件自己记住选的是周几（只在选的那天有效，第二天自动回到今天 / 明天）
+enum MealDaySelection {
+    private static let d = UserDefaults.standard
+    private static func key(_ offset: Int) -> String { "mealSel\(offset)" }
+    private static func dayKey(_ date: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    static func selected(offset: Int, now: Date) -> Int? {
+        guard d.string(forKey: key(offset) + "_day") == dayKey(now) else { return nil }
+        return d.object(forKey: key(offset)) as? Int
+    }
+
+    static func set(offset: Int, index: Int?) {
+        if let index {
+            d.set(index, forKey: key(offset))
+            d.set(dayKey(Date()), forKey: key(offset) + "_day")
+        } else {
+            d.removeObject(forKey: key(offset))
+        }
+    }
+}
+
+struct SelectMealDayIntent: AppIntent {
+    static var title: LocalizedStringResource = "看周几的菜单"
+    static var isDiscoverable: Bool = false
+
+    @Parameter(title: "今日0/明日1") var offset: Int
+    @Parameter(title: "周几") var index: Int
+    @Parameter(title: "是不是默认那天") var isDefault: Bool
+
+    init() {}
+    init(offset: Int, index: Int, isDefault: Bool) {
+        self.offset = offset
+        self.index = index
+        self.isDefault = isDefault
+    }
+
+    func perform() async throws -> some IntentResult {
+        MealDaySelection.set(offset: offset, index: isDefault ? nil : index)
+        return .result()
+    }
+}
+
+struct RefreshMealIntent: AppIntent {
+    static var title: LocalizedStringResource = "刷新菜单"
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        MealStore.refreshFromAlbum()
+        await MealRemote.update()
+        return .result()
+    }
+}
+
 struct MealWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "MealPlan", provider: MealProvider()) { entry in
             MealWidgetView(now: entry.date).mealTheme()
         }
         .configurationDisplayName("今日菜单")
-        .description("今天午餐和晚餐吃什么（两个肉菜一个青菜）。底色、点缀色和挂件在 App「菜谱」页最下面改。")
+        .description("今天午餐和晚餐吃什么。点下面的一到日看那天的菜，点空白处刷新菜单。外观在 App「菜谱」页最下面改。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
@@ -55,7 +114,7 @@ struct MealTomorrowWidget: Widget {
             MealWidgetView(now: entry.date, offset: 1).mealTheme()
         }
         .configurationDisplayName("明日菜单")
-        .description("明天午餐和晚餐吃什么，提前准备食材。大号还会显示后天。外观和今日菜单一样，在 App「菜谱」页最下面改。")
+        .description("明天午餐和晚餐吃什么，提前准备食材。点下面的一到日看那天的菜，点空白处刷新菜单。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
@@ -84,15 +143,28 @@ struct MealWidgetView: View {
     private func shifted(_ days: Int) -> Date {
         Calendar.current.date(byAdding: .day, value: days, to: now) ?? now.addingTimeInterval(Double(days) * 86400)
     }
-    private var target: Date { shifted(offset) }
+    /// 默认显示哪天（今天 / 明天）
+    private var baseDate: Date { shifted(offset) }
+    private var defaultIndex: Int { MealPlan.index(for: baseDate) }
+    /// 点了周几就显示那天（同一周里）
+    private var selIndex: Int { MealDaySelection.selected(offset: offset, now: now) ?? defaultIndex }
+    private var isDefaultDay: Bool { selIndex == defaultIndex }
+    private var target: Date {
+        Calendar.current.date(byAdding: .day, value: selIndex, to: MealPlan.weekStart(of: baseDate)) ?? baseDate
+    }
     private var day: DayMenu { MealPlan.day(for: target) }
-    private var isTomorrow: Bool { offset > 0 }
-    /// 今日菜单按时间重点显示下一顿；明日菜单两顿都正常显示
-    private var dinnerNow: Bool { !isTomorrow && MealPlan.isDinnerTime(now) }
-    private var highlightLunch: Bool { isTomorrow || !dinnerNow }
-    private var highlightDinner: Bool { isTomorrow || dinnerNow }
-    private var tomorrow: DayMenu { MealPlan.day(for: shifted(offset + 1)) }
-    private var titleWord: String { isTomorrow ? "明日菜单" : "今日菜单" }
+    private var isToday: Bool { Calendar.current.isDate(target, inSameDayAs: now) }
+    /// 看的是今天就按时间重点显示下一顿；看别的天两顿都正常显示
+    private var dinnerNow: Bool { isToday && MealPlan.isDinnerTime(now) }
+    private var highlightLunch: Bool { !isToday || !dinnerNow }
+    private var highlightDinner: Bool { !isToday || dinnerNow }
+    private var tomorrow: DayMenu { MealPlan.day(for: Calendar.current.date(byAdding: .day, value: 1, to: target) ?? target) }
+    private var isTomorrow: Bool { !isToday && Calendar.current.isDate(target, inSameDayAs: shifted(1)) }
+    private var titleWord: String { isToday ? "今日菜单" : isTomorrow ? "明日菜单" : "菜单" }
+    private var dateText: String {
+        let f = DateFormatter(); f.dateFormat = "M/d"
+        return f.string(from: target)
+    }
 
     private var background: AnyShapeStyle {
         let t = style.themeDef
@@ -109,9 +181,29 @@ struct MealWidgetView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RefreshMealBackground())   // 点空白处刷新菜单
         .background(background)
         .containerBackground(background, for: .widget)
-        .widgetURL(URL(string: "abo://meal"))
+    }
+
+    /// 一 二 三 四 五 六 日：点一下看那天
+    private var dayPicker: some View {
+        let names = ["一", "二", "三", "四", "五", "六", "日"]
+        let todayIdx = Calendar.current.isDate(MealPlan.weekStart(of: baseDate), inSameDayAs: MealPlan.weekStart(of: now))
+            ? MealPlan.index(for: now) : nil
+        return HStack(spacing: 4) {
+            ForEach(0..<7, id: \.self) { i in
+                Button(intent: SelectMealDayIntent(offset: offset, index: i, isDefault: i == defaultIndex)) {
+                    Text(names[i])
+                        .font(.system(size: 11, weight: i == selIndex ? .bold : .medium))
+                        .foregroundStyle(i == selIndex ? Color.white : (i == todayIdx ? accent : Color.secondary))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 20)
+                        .background(Capsule().fill(i == selIndex ? accent : Color.primary.opacity(0.06)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private func header(_ text: String, charmSize: CGFloat = 22) -> some View {
@@ -138,7 +230,7 @@ struct MealWidgetView: View {
         let main = dinnerNow ? day.dinner : day.lunch
         let other = dinnerNow ? day.lunch : day.dinner
         return VStack(alignment: .leading, spacing: 6) {
-            header("\(isTomorrow ? "明天" : "")\(day.title) \(dinnerNow ? "晚餐" : "午餐")", charmSize: 20)
+            header("\(isToday ? "" : isTomorrow ? "明天" : dateText + " ")\(day.title) \(dinnerNow ? "晚餐" : "午餐")", charmSize: 20)
             dishList(main, size: 13, spacing: 5)
             Spacer(minLength: 0)
             if let note = main.note {
@@ -155,10 +247,11 @@ struct MealWidgetView: View {
 
     private var medium: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("\(titleWord) · \(day.title)")
-            Spacer(minLength: 8)
-            twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 15, spacing: 7)
-            Spacer(minLength: 0)
+            header("\(titleWord) · \(day.title)\(isToday || isTomorrow ? "" : " · " + dateText)")
+            Spacer(minLength: 6)
+            twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 14, spacing: 5)
+            Spacer(minLength: 6)
+            dayPicker
         }
     }
 
@@ -166,13 +259,13 @@ struct MealWidgetView: View {
 
     private var large: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("\(titleWord) · \(day.title)", charmSize: 26)
+            header("\(titleWord) · \(day.title)\(isToday || isTomorrow ? "" : " · " + dateText)", charmSize: 26)
             Spacer(minLength: 10)
             twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 16, spacing: 8)
             Spacer(minLength: 10)
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
             Spacer(minLength: 10)
-            Text("\(isTomorrow ? "后天" : "明天") · \(tomorrow.title)")
+            Text("\(isToday ? "明天" : "第二天") · \(tomorrow.title)")
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 6)
@@ -183,6 +276,8 @@ struct MealWidgetView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+            Spacer(minLength: 8)
+            dayPicker
         }
     }
 
@@ -233,5 +328,15 @@ struct MealWidgetView: View {
                 }
             }
         }
+    }
+}
+
+/// 小组件空白处：点一下刷新菜单
+struct RefreshMealBackground: View {
+    var body: some View {
+        Button(intent: RefreshMealIntent()) {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

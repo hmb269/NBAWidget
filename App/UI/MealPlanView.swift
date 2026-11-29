@@ -25,9 +25,10 @@ struct MealPlanView: View {
 
     var body: some View {
         PageScroll(title: "菜谱", subtitle: syncText ?? MealPlan.source) {
-            todayCard
+            dayCard(tomorrow: false)
+            dayCard(tomorrow: true)
 
-            CardSection(title: "一周菜单", footer: "往下拉拿 Claude 排的新菜单。点某一天可以临时改（只管这一周）") {
+            CardSection(title: "这周菜单", footer: "往下拉拿 Claude 排的新菜单。点某一天可以临时改（只管这一周）") {
                 ForEach(Array(week.enumerated()), id: \.offset) { i, day in
                     if i > 0 { RowDivider() }
                     Button {
@@ -91,26 +92,35 @@ struct MealPlanView: View {
 
     // MARK: - 今天
 
-    private var todayCard: some View {
-        let dinnerNow = MealPlan.isDinnerTime(now)
+    /// 今天 / 明天的卡片
+    private func dayCard(tomorrow: Bool) -> some View {
+        let date = tomorrow ? (Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now) : now
+        let day = tomorrow ? MealPlan.day(for: date) : today
+        let dinnerNow = !tomorrow && MealPlan.isDinnerTime(now)
+        // 明天还在这周才能改（周日的「明天」是下周一）
+        let sameWeek = MealPlan.weekStart(of: date) == MealPlan.weekStart(of: now)
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("今天 \(today.title)", systemImage: "fork.knife")
+                Label("\(tomorrow ? "明天" : "今天") \(day.title)", systemImage: tomorrow ? "sunrise.fill" : "fork.knife")
                     .font(.headline)
                 Spacer()
-                Text(dinnerNow ? "下一顿：晚餐" : "下一顿：午餐")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(mealAccent)
-                Button {
-                    editing = MealEditDay(id: todayIndex)
-                } label: {
-                    Image(systemName: "pencil.circle.fill").font(.title3)
+                if !tomorrow {
+                    Text(dinnerNow ? "下一顿：晚餐" : "下一顿：午餐")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(mealAccent)
                 }
-                .buttonStyle(.borderless)
+                if sameWeek {
+                    Button {
+                        editing = MealEditDay(id: MealPlan.index(for: date))
+                    } label: {
+                        Image(systemName: "pencil.circle.fill").font(.title3)
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
-            mealBlock("午餐", today.lunch, highlighted: !dinnerNow)
-            mealBlock("晚餐", today.dinner, highlighted: dinnerNow)
-            if let tip = MealPlan.tip(for: now) {
+            mealBlock("午餐", day.lunch, highlighted: tomorrow || !dinnerNow)
+            mealBlock("晚餐", day.dinner, highlighted: tomorrow || dinnerNow)
+            if let tip = MealPlan.tip(for: date) {
                 Label(tip, systemImage: "lightbulb.fill")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
