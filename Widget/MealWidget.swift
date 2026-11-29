@@ -49,6 +49,18 @@ struct MealWidget: Widget {
     }
 }
 
+struct MealTomorrowWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "MealPlanTomorrow", provider: MealProvider()) { entry in
+            MealWidgetView(now: entry.date, offset: 1).mealTheme()
+        }
+        .configurationDisplayName("明日菜单")
+        .description("明天午餐和晚餐吃什么，提前准备食材。大号还会显示后天。外观和今日菜单一样，在 App「菜谱」页最下面改。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .contentMarginsDisabled()
+    }
+}
+
 extension View {
     /// 菜谱小组件自己的配色：文字用深色还是浅色
     @ViewBuilder
@@ -64,12 +76,23 @@ extension View {
 struct MealWidgetView: View {
     @Environment(\.widgetFamily) var family
     var now = Date()
+    /// 0 = 今日菜单，1 = 明日菜单
+    var offset = 0
     private let style = MealStyle.current
 
     private var accent: Color { style.accent.color }
-    private var day: DayMenu { MealPlan.day(for: now) }
-    private var dinnerNow: Bool { MealPlan.isDinnerTime(now) }
-    private var tomorrow: DayMenu { MealPlan.day(for: now.addingTimeInterval(86400)) }
+    private func shifted(_ days: Int) -> Date {
+        Calendar.current.date(byAdding: .day, value: days, to: now) ?? now.addingTimeInterval(Double(days) * 86400)
+    }
+    private var target: Date { shifted(offset) }
+    private var day: DayMenu { MealPlan.day(for: target) }
+    private var isTomorrow: Bool { offset > 0 }
+    /// 今日菜单按时间重点显示下一顿；明日菜单两顿都正常显示
+    private var dinnerNow: Bool { !isTomorrow && MealPlan.isDinnerTime(now) }
+    private var highlightLunch: Bool { isTomorrow || !dinnerNow }
+    private var highlightDinner: Bool { isTomorrow || dinnerNow }
+    private var tomorrow: DayMenu { MealPlan.day(for: shifted(offset + 1)) }
+    private var titleWord: String { isTomorrow ? "明日菜单" : "今日菜单" }
 
     private var background: AnyShapeStyle {
         let t = style.themeDef
@@ -115,7 +138,7 @@ struct MealWidgetView: View {
         let main = dinnerNow ? day.dinner : day.lunch
         let other = dinnerNow ? day.lunch : day.dinner
         return VStack(alignment: .leading, spacing: 6) {
-            header("\(day.title) \(dinnerNow ? "晚餐" : "午餐")", charmSize: 20)
+            header("\(isTomorrow ? "明天" : "")\(day.title) \(dinnerNow ? "晚餐" : "午餐")", charmSize: 20)
             dishList(main, size: 13, spacing: 5)
             Spacer(minLength: 0)
             if let note = main.note {
@@ -132,9 +155,9 @@ struct MealWidgetView: View {
 
     private var medium: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("今日菜单 · \(day.title)")
+            header("\(titleWord) · \(day.title)")
             Spacer(minLength: 8)
-            twoSides(day, highlightDinner: dinnerNow, highlightLunch: !dinnerNow, size: 15, spacing: 7)
+            twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 15, spacing: 7)
             Spacer(minLength: 0)
         }
     }
@@ -143,20 +166,20 @@ struct MealWidgetView: View {
 
     private var large: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header("今日菜单 · \(day.title)", charmSize: 26)
+            header("\(titleWord) · \(day.title)", charmSize: 26)
             Spacer(minLength: 10)
-            twoSides(day, highlightDinner: dinnerNow, highlightLunch: !dinnerNow, size: 16, spacing: 8)
+            twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 16, spacing: 8)
             Spacer(minLength: 10)
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
             Spacer(minLength: 10)
-            Text("明天 · \(tomorrow.title)")
+            Text("\(isTomorrow ? "后天" : "明天") · \(tomorrow.title)")
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 6)
             twoSides(tomorrow, highlightDinner: false, highlightLunch: false, size: 13, spacing: 5)
                 .opacity(0.8)
             Spacer(minLength: 8)
-            Text(MealPlan.tip(for: now) ?? "先吃青菜，再吃肉，最后吃饭")
+            Text(MealPlan.tip(for: target) ?? "先吃青菜，再吃肉，最后吃饭")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
