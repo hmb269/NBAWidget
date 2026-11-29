@@ -17,15 +17,23 @@ struct MealProvider: TimelineProvider {
         RefreshSettings.refreshFromAlbum()   // 读外观设置
         MealStyle.refreshFromAlbum()
         MealStore.refreshFromAlbum()       // 读自己改过的菜单
-        let now = Date()
-        let cal = Calendar.current
-        let start = cal.startOfDay(for: now)
-        let twoPM = cal.date(byAdding: .hour, value: 14, to: start) ?? now
-        let midnight = cal.startOfDay(for: now.addingTimeInterval(86400)).addingTimeInterval(5)
-        var entries = [MealEntry(date: now)]
-        if now < twoPM { entries.append(MealEntry(date: twoPM)) }
-        entries.append(MealEntry(date: midnight))
-        completion(Timeline(entries: entries, policy: .after(midnight)))
+        Task {
+            // 看看 Claude 有没有排新菜单（拿不到就用上次存的）
+            if (MealRemote.lastChecked.map { Date().timeIntervalSince($0) > 30 * 60 } ?? true) {
+                await MealRemote.update()
+            }
+            let now = Date()
+            let cal = Calendar.current
+            let start = cal.startOfDay(for: now)
+            let twoPM = cal.date(byAdding: .hour, value: 14, to: start) ?? now
+            let midnight = cal.startOfDay(for: now.addingTimeInterval(86400)).addingTimeInterval(5)
+            var entries = [MealEntry(date: now)]
+            if now < twoPM { entries.append(MealEntry(date: twoPM)) }
+            entries.append(MealEntry(date: midnight))
+            // 最多 3 小时再看一次有没有新菜单
+            let next = min(midnight, now.addingTimeInterval(3 * 3600))
+            completion(Timeline(entries: entries, policy: .after(next)))
+        }
     }
 }
 
@@ -148,9 +156,10 @@ struct MealWidgetView: View {
             twoSides(tomorrow, highlightDinner: false, highlightLunch: false, size: 13, spacing: 5)
                 .opacity(0.8)
             Spacer(minLength: 8)
-            Text("先吃青菜，再吃肉，最后吃饭")
+            Text(MealPlan.tip(for: now) ?? "先吃青菜，再吃肉，最后吃饭")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+                .lineLimit(2)
         }
     }
 

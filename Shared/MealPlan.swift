@@ -93,10 +93,51 @@ enum MealPlan {
                 dinner: meal("葱爆牛肉", "腐竹焖鸡胸肉", "蒜蓉西兰花")),
     ]
 
-    /// 现在用的菜单：改过的那天用自己改的
-    static var week: [DayMenu] {
-        let custom = MealStore.customDays
-        return (0..<7).map { custom[$0] ?? defaultWeek[$0] }
+    /// 某一周的底子：有 Claude 排的菜单就用它，没有就用默认
+    static func base(for date: Date = Date()) -> [DayMenu] {
+        guard let r = MealRemote.menu(for: date), r.valid else { return defaultWeek }
+        return r.days.enumerated().map { i, d in
+            DayMenu(title: dayNames[i],
+                    lunch: Meal(dishes: d.lunch.map(Dish.init)),
+                    dinner: Meal(dishes: d.dinner.map(Dish.init)))
+        }
+    }
+
+    /// 某一天所在那周的菜单：这周自己改过的那天用自己改的（改的只管这一周，下周回到底子）
+    static func week(for date: Date) -> [DayMenu] {
+        let custom = MealStore.customDays(weekOf: date)
+        let b = base(for: date)
+        return (0..<7).map { custom[$0] ?? b[$0] }
+    }
+
+    /// 这周的菜单
+    static var week: [DayMenu] { week(for: Date()) }
+
+    /// Claude 给某天的一句提醒
+    static func tip(for date: Date = Date()) -> String? {
+        MealRemote.menu(for: date)?.days[index(for: date)].tip
+    }
+
+    /// 这周菜单是谁排的
+    static var source: String {
+        guard let r = MealRemote.menu(for: Date()) else { return "默认菜单" }
+        return (r.by ?? "Claude") + " 排的" + (r.updated.map { " · \($0) 更新" } ?? "")
+    }
+
+    /// 这周的周一 0 点
+    static func weekStart(of date: Date) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        cal.timeZone = .current
+        return cal.dateInterval(of: .weekOfYear, for: date)?.start ?? cal.startOfDay(for: date)
+    }
+
+    /// 周一的日期，比如 20261130（记在相簿名里，表示改的是哪一周）
+    static func weekKey(of date: Date) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyyMMdd"
+        return f.string(from: weekStart(of: date))
     }
 
     /// 默认菜单里出现过的菜，编辑时可以直接挑
@@ -117,7 +158,7 @@ enum MealPlan {
         return (wd + 5) % 7
     }
 
-    static func day(for date: Date = Date()) -> DayMenu { week[index(for: date)] }
+    static func day(for date: Date = Date()) -> DayMenu { week(for: date)[index(for: date)] }
 
     /// 下午两点以后，重点显示晚餐
     static func isDinnerTime(_ date: Date = Date()) -> Bool {

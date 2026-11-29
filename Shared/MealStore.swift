@@ -1,10 +1,10 @@
 import Foundation
 import Photos
 
-// 自己改过的菜单。重签名后 App 和小组件不能共享存储，
+// 自己改过的菜单（只管改的那一周）。重签名后 App 和小组件不能共享存储，
 // 所以每改一天，就用一个空相簿的名字记下来，小组件读相簿名：
-//   「阿波菜谱·周三·午·香煎桂鱼、红菜苔炒瘦肉、清炒上海青·晚·芹菜炒牛肉、千张炒瘦肉丝、清炒杭白菜」
-// 恢复默认时把相簿名改成「阿波菜谱·周三·默认」（不删相簿，免得系统每次弹窗确认）。
+//   「阿波菜谱·周三·w20261123·午·香煎桂鱼、红菜苔炒瘦肉、清炒上海青·晚·芹菜炒牛肉、千张炒瘦肉丝、清炒杭白菜」
+// w 后面是那周的周一。恢复时改成「阿波菜谱·周三·w20261123·默认」（不删相簿，免得系统每次弹窗确认）。
 
 enum MealStore {
     static let prefix = "阿波菜谱·"
@@ -19,25 +19,33 @@ enum MealStore {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func title(day i: Int, lunch: [String], dinner: [String]) -> String {
+    static func title(day i: Int, week: String, lunch: [String], dinner: [String]) -> String {
         let l = lunch.map(clean).filter { !$0.isEmpty }.joined(separator: "、")
         let d = dinner.map(clean).filter { !$0.isEmpty }.joined(separator: "、")
-        return prefix + MealPlan.dayNames[i] + "·午·" + l + "·晚·" + d
+        return prefix + MealPlan.dayNames[i] + "·w" + week + "·午·" + l + "·晚·" + d
     }
 
-    static func defaultTitle(day i: Int) -> String { prefix + MealPlan.dayNames[i] + "·默认" }
+    static func defaultTitle(day i: Int, week: String) -> String { prefix + MealPlan.dayNames[i] + "·w" + week + "·默认" }
 
-    /// 相簿名 → (周几序号, 那天的菜单)；「默认」返回菜单 nil
-    static func decode(_ t: String) -> (Int, DayMenu?)? {
+    /// 旧版相簿名没有记周，算作 2026-11-23 那周（菜谱功能就是那周加的）
+    private static let legacyWeek = "20261123"
+
+    /// 相簿名 → (周几序号, 哪一周, 那天的菜单)；「默认」返回菜单 nil
+    static func decode(_ t: String) -> (Int, String, DayMenu?)? {
         guard t.hasPrefix(prefix) else { return nil }
-        let parts = t.dropFirst(prefix.count).components(separatedBy: "·")
+        var parts = t.dropFirst(prefix.count).components(separatedBy: "·")
         guard let name = parts.first, let i = MealPlan.dayNames.firstIndex(of: name) else { return nil }
-        if parts.count == 2, parts[1] == "默认" { return (i, nil) }
+        var week = legacyWeek
+        if parts.count > 1, parts[1].hasPrefix("w") {
+            week = String(parts[1].dropFirst())
+            parts.remove(at: 1)
+        }
+        if parts.count == 2, parts[1] == "默认" { return (i, week, nil) }
         guard parts.count == 5, parts[1] == "午", parts[3] == "晚" else { return nil }
         func meal(_ s: String) -> Meal {
             Meal(dishes: s.components(separatedBy: "、").filter { !$0.isEmpty }.map(Dish.init))
         }
-        return (i, DayMenu(title: name, lunch: meal(parts[2]), dinner: meal(parts[4])))
+        return (i, week, DayMenu(title: name, lunch: meal(parts[2]), dinner: meal(parts[4])))
     }
 
     // MARK: 本地缓存（App、小组件各存一份）
@@ -47,15 +55,18 @@ enum MealStore {
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 
-    static var customDays: [Int: DayMenu] {
+    /// 某一周自己改过的天
+    static func customDays(weekOf date: Date) -> [Int: DayMenu] {
+        let wk = MealPlan.weekKey(of: date)
         var out: [Int: DayMenu] = [:]
         for (_, t) in titles {
-            if let r = decode(t), let menu = r.1 { out[r.0] = menu }
+            if let r = decode(t), r.1 == wk, let menu = r.2 { out[r.0] = menu }
         }
         return out
     }
 
-    static func isCustom(_ i: Int) -> Bool { customDays[i] != nil }
+    /// 这周的这天自己改过没有
+    static func isCustom(_ i: Int) -> Bool { customDays(weekOf: Date())[i] != nil }
 
     // MARK: 相簿
 
@@ -81,12 +92,13 @@ enum MealStore {
         titles = t
     }
 
-    /// App 里调用：保存某一天（和默认一样就记成「默认」）
+    /// App 里调用：保存这周的某一天（和底子一样就记成「默认」）
     static func save(day i: Int, lunch: [String], dinner: [String]) async throws {
-        let def = MealPlan.defaultWeek[i]
+        let def = MealPlan.base(for: Date())[i]
+        let wk = MealPlan.weekKey(of: Date())
         let isDefault = lunch.map(clean).filter { !$0.isEmpty } == def.lunch.dishes.map(\.name)
             && dinner.map(clean).filter { !$0.isEmpty } == def.dinner.dishes.map(\.name)
-        let newTitle = isDefault ? defaultTitle(day: i) : title(day: i, lunch: lunch, dinner: dinner)
+        let newTitle = isDefault ? defaultTitle(day: i, week: wk) : title(day: i, week: wk, lunch: lunch, dinner: dinner)
 
         var t = titles
         t[String(i)] = newTitle

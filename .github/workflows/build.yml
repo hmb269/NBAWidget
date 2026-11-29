@@ -3,6 +3,9 @@ name: Build IPA
 on:
   push:
     branches: [main]
+    # 只改菜单（menu/menu.json）不用重新编译 App
+    paths-ignore:
+      - "menu/**"
   workflow_dispatch:
     inputs:
       runner:

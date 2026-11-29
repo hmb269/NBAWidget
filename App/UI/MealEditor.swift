@@ -40,7 +40,8 @@ struct DayEditor: View {
     }
 
     private var dayName: String { MealPlan.dayNames[day] }
-    private var def: DayMenu { MealPlan.defaultWeek[day] }
+    private var def: DayMenu { MealPlan.base(for: Date())[day] }
+    private var fromClaude: Bool { MealRemote.menu(for: Date()) != nil }
 
     var body: some View {
         NavigationStack {
@@ -57,12 +58,12 @@ struct DayEditor: View {
                 }
 
                 Section {
-                    Button("恢复\(dayName)的默认菜单") {
+                    Button(fromClaude ? "恢复成 Claude 排的\(dayName)" : "恢复\(dayName)的默认菜单") {
                         lunch = def.lunch.dishes.map { EditDish(name: $0.name) }
                         dinner = def.dinner.dishes.map { EditDish(name: $0.name) }
                     }
                 } footer: {
-                    Text("默认 午：\(def.lunch.dishes.map(\.name).joined(separator: "、"))\n默认 晚：\(def.dinner.dishes.map(\.name).joined(separator: "、"))")
+                    Text("原来 午：\(def.lunch.dishes.map(\.name).joined(separator: "、"))\n原来 晚：\(def.dinner.dishes.map(\.name).joined(separator: "、"))\n改的只管这一周，下周会回到 Claude 排的（或默认）菜单")
                 }
 
                 if let errorText {
