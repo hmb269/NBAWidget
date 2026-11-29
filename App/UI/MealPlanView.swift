@@ -23,46 +23,34 @@ struct MealPlanView: View {
     private var todayIndex: Int { MealPlan.index(for: now) }
     private var today: DayMenu { week[todayIndex] }
 
+    enum Tab: String, CaseIterable, Identifiable {
+        case today = "今天", week = "一周", library = "菜库", nutrition = "营养"
+        var id: String { rawValue }
+    }
+    @State private var tab: Tab = .today
+    @State private var showNext = false
+
     var body: some View {
         PageScroll(title: "菜谱", subtitle: syncText ?? MealPlan.source) {
-            dayCard(tomorrow: false)
-            dayCard(tomorrow: true)
-
-            CardSection(title: "这周菜单", footer: "往下拉拿 Claude 排的新菜单。点某一天可以临时改（只管这一周）") {
-                ForEach(Array(week.enumerated()), id: \.offset) { i, day in
-                    if i > 0 { RowDivider() }
-                    Button {
-                        editing = MealEditDay(index: i)
-                    } label: {
-                        dayRow(day, isToday: i == todayIndex, custom: MealStore.isCustom(i))
-                    }
-                    .buttonStyle(.plain)
-                }
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
             }
+            .pickerStyle(.segmented)
 
-            if let next = upcoming {
-                CardSection(title: "下周菜单（\(Self.md.string(from: next.start)) 起自动换上）", footer: next.note) {
-                    ForEach(Array(next.days.enumerated()), id: \.offset) { i, day in
-                        if i > 0 { RowDivider() }
-                        Button {
-                            editing = MealEditDay(index: i, date: next.start)
-                        } label: {
-                            dayRow(day, isToday: false, custom: MealStore.customDays(weekOf: next.start)[i] != nil)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            switch tab {
+            case .today:
+                dayCard(tomorrow: false)
+                dayCard(tomorrow: true)
+            case .week:
+                weekSection
+            case .library:
+                DishLibraryCard()
+                ClaudeCopyCard()
+                MealHistoryCard()
+                MealWidgetStyleCard()
+            case .nutrition:
+                MyNutritionView()
             }
-
-            DishLibraryCard()
-
-            NutritionRankCard()
-
-            ClaudeCopyCard()
-
-            MealHistoryCard()
-
-            MealWidgetStyleCard()
         }
         .onAppear { now = Date(); week = MealPlan.week; upcoming = MealPlan.upcoming }
         .task { await sync(manual: false) }
@@ -77,6 +65,33 @@ struct MealPlanView: View {
             DayEditor(day: e.index, date: e.date, menu: MealPlan.week(for: e.date)[e.index]) {
                 week = MealPlan.week
                 upcoming = MealPlan.upcoming
+            }
+        }
+    }
+
+    /// 一周：这周 / 下周切换，每天一行
+    @ViewBuilder
+    private var weekSection: some View {
+        if let next = upcoming {
+            Picker("", selection: $showNext) {
+                Text("这周").tag(false)
+                Text("下周（\(Self.md.string(from: next.start)) 起）").tag(true)
+            }
+            .pickerStyle(.segmented)
+        }
+        let showingNext = showNext && upcoming != nil
+        let days = showingNext ? (upcoming?.days ?? week) : week
+        let start = showingNext ? (upcoming?.start ?? now) : now
+        CardSection(footer: showingNext ? upcoming?.note : "往下拉拿 Claude 排的新菜单。点某一天可以改") {
+            ForEach(Array(days.enumerated()), id: \.offset) { i, day in
+                if i > 0 { RowDivider() }
+                Button {
+                    editing = MealEditDay(index: i, date: start)
+                } label: {
+                    dayRow(day, isToday: !showingNext && i == todayIndex,
+                           custom: MealStore.customDays(weekOf: start)[i] != nil)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -109,7 +124,7 @@ struct MealPlanView: View {
         let date = tomorrow ? (Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now) : now
         let day = tomorrow ? MealPlan.day(for: date) : today
         let dinnerNow = !tomorrow && MealPlan.isDinnerTime(now)
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("\(tomorrow ? "明天" : "今天") \(day.title)", systemImage: tomorrow ? "sunrise.fill" : "fork.knife")
                     .font(.headline)
@@ -126,8 +141,15 @@ struct MealPlanView: View {
                 }
                 .buttonStyle(.borderless)
             }
-            mealBlock("午餐", day.lunch, highlighted: tomorrow || !dinnerNow)
-            mealBlock("晚餐", day.dinner, highlighted: tomorrow || dinnerNow)
+            HStack(alignment: .top, spacing: 0) {
+                mealColumn("午餐", day.lunch, highlighted: tomorrow || !dinnerNow)
+                    .padding(.trailing, 10)
+                mealColumn("晚餐", day.dinner, highlighted: tomorrow || dinnerNow)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
+                    }
+            }
             if let tip = MealPlan.tip(for: date) {
                 Label(tip, systemImage: "lightbulb.fill")
                     .font(.footnote)
@@ -138,6 +160,34 @@ struct MealPlanView: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(24)
+    }
+
+    /// 一顿：标题 + 三个菜（左右两栏用）
+    private func mealColumn(_ title: String, _ meal: Meal, highlighted: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 4) {
+                Text(title).font(.subheadline.weight(.bold))
+                    .foregroundStyle(highlighted ? mealAccent : .secondary)
+                if let note = meal.note {
+                    Text(note).font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+            ForEach(meal.dishes, id: \.self) { dish in
+                HStack(spacing: 6) {
+                    Image(systemName: dish.kind.symbol)
+                        .font(.caption)
+                        .foregroundStyle(dish.kind.color)
+                        .frame(width: 16)
+                    Text(dish.name)
+                        .font(.subheadline.weight(highlighted ? .semibold : .regular))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .opacity(highlighted ? 1 : 0.7)
     }
 
     private func mealBlock(_ title: String, _ meal: Meal, highlighted: Bool) -> some View {
