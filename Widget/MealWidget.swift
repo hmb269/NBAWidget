@@ -15,6 +15,7 @@ struct MealProvider: TimelineProvider {
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<MealEntry>) -> Void) {
         RefreshSettings.refreshFromAlbum()   // 读外观设置
+        MealStyle.refreshFromAlbum()
         let now = Date()
         let cal = Calendar.current
         let start = cal.startOfDay(for: now)
@@ -30,24 +31,41 @@ struct MealProvider: TimelineProvider {
 struct MealWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "MealPlan", provider: MealProvider()) { entry in
-            MealWidgetView(now: entry.date).widgetTheme()
+            MealWidgetView(now: entry.date).mealTheme()
         }
         .configurationDisplayName("今日菜单")
-        .description("今天午餐和晚餐吃什么（两个肉菜一个青菜）。点一下打开菜谱。")
+        .description("今天午餐和晚餐吃什么（两个肉菜一个青菜）。底色、点缀色和挂件在 App「菜谱」页最下面改。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
 }
 
-private let mealCyan = Color(red: 0.20, green: 0.75, blue: 0.75)
+extension View {
+    /// 菜谱小组件自己的配色：文字用深色还是浅色
+    @ViewBuilder
+    func mealTheme() -> some View {
+        if let d = MealStyle.current.themeDef.dark {
+            self.environment(\.colorScheme, d ? .dark : .light)
+        } else {
+            self
+        }
+    }
+}
 
 struct MealWidgetView: View {
     @Environment(\.widgetFamily) var family
     var now = Date()
+    private let style = MealStyle.current
 
+    private var accent: Color { style.accent.color }
     private var day: DayMenu { MealPlan.day(for: now) }
     private var dinnerNow: Bool { MealPlan.isDinnerTime(now) }
     private var tomorrow: DayMenu { MealPlan.day(for: now.addingTimeInterval(86400)) }
+
+    private var background: AnyShapeStyle {
+        let t = style.themeDef
+        return t.id == 0 ? AnyShapeStyle(systemWidgetBackground) : AnyShapeStyle(t.gradient)
+    }
 
     var body: some View {
         Group {
@@ -59,19 +77,26 @@ struct MealWidgetView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(widgetBackground)
-        .containerBackground(widgetBackground, for: .widget)
+        .background(background)
+        .containerBackground(background, for: .widget)
         .widgetURL(URL(string: "abo://meal"))
     }
 
-    private func header(_ text: String) -> some View {
+    private func header(_ text: String, charmSize: CGFloat = 22) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "fork.knife")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(mealCyan)
+                .foregroundStyle(accent)
             Text(text)
                 .font(.system(size: 13, weight: .bold))
+                .lineLimit(1)
             Spacer(minLength: 0)
+            if style.charm != .none {
+                Text(style.charm.emoji)
+                    .font(.system(size: charmSize))
+                    .rotationEffect(.degrees(12))
+                    .frame(height: 16)   // 挂件稍微探出来一点，不把下面的内容往下挤
+            }
         }
     }
 
@@ -81,8 +106,8 @@ struct MealWidgetView: View {
         let main = dinnerNow ? day.dinner : day.lunch
         let other = dinnerNow ? day.lunch : day.dinner
         return VStack(alignment: .leading, spacing: 6) {
-            header("\(day.title) \(dinnerNow ? "晚餐" : "午餐")")
-            dishList(main, size: 13)
+            header("\(day.title) \(dinnerNow ? "晚餐" : "午餐")", charmSize: 20)
+            dishList(main, size: 13, spacing: 5)
             Spacer(minLength: 0)
             if let note = main.note {
                 Text(note).font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange).lineLimit(1)
@@ -94,68 +119,74 @@ struct MealWidgetView: View {
         }
     }
 
-    // MARK: 中：午餐 | 晚餐
+    // MARK: 中：左边午餐，右边晚餐，中间一条细线
 
     private var medium: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             header("今日菜单 · \(day.title)")
-            HStack(alignment: .top, spacing: 10) {
-                mealColumn("午餐", day.lunch, highlighted: !dinnerNow)
-                mealColumn("晚餐", day.dinner, highlighted: dinnerNow)
-            }
+            Spacer(minLength: 8)
+            twoSides(day, highlightDinner: dinnerNow, highlightLunch: !dinnerNow, size: 15, spacing: 7)
+            Spacer(minLength: 0)
         }
     }
 
     // MARK: 大：今天 + 明天
 
     private var large: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header("今日菜单 · \(day.title)")
-            HStack(alignment: .top, spacing: 10) {
-                mealColumn("午餐", day.lunch, highlighted: !dinnerNow)
-                mealColumn("晚餐", day.dinner, highlighted: dinnerNow)
-            }
-            Divider().opacity(0.4)
+        VStack(alignment: .leading, spacing: 0) {
+            header("今日菜单 · \(day.title)", charmSize: 26)
+            Spacer(minLength: 10)
+            twoSides(day, highlightDinner: dinnerNow, highlightLunch: !dinnerNow, size: 16, spacing: 8)
+            Spacer(minLength: 10)
+            Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
+            Spacer(minLength: 10)
             Text("明天 · \(tomorrow.title)")
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 10) {
-                mealColumn("午餐", tomorrow.lunch, highlighted: false)
-                mealColumn("晚餐", tomorrow.dinner, highlighted: false)
-            }
-            Spacer(minLength: 0)
+            Spacer(minLength: 6)
+            twoSides(tomorrow, highlightDinner: false, highlightLunch: false, size: 13, spacing: 5)
+                .opacity(0.8)
+            Spacer(minLength: 8)
             Text("先吃青菜，再吃肉，最后吃饭")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
         }
     }
 
-    private func mealColumn(_ title: String, _ meal: Meal, highlighted: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(highlighted ? mealCyan : .secondary)
-                if let note = meal.note {
-                    Text(note)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+    private func twoSides(_ d: DayMenu, highlightDinner: Bool, highlightLunch: Bool, size: CGFloat, spacing: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            mealSide("午餐", d.lunch, highlighted: highlightLunch, size: size, spacing: spacing)
+                .padding(.trailing, 12)
+            // 中间的细线跟右边内容一样高
+            mealSide("晚餐", d.dinner, highlighted: highlightDinner, size: size, spacing: spacing)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
                 }
-            }
-            dishList(meal, size: 12)
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(highlighted ? 0.10 : 0.04))
-        )
     }
 
-    private func dishList(_ meal: Meal, size: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func mealSide(_ title: String, _ meal: Meal, highlighted: Bool, size: CGFloat, spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: size - 3, weight: .bold))
+                    .foregroundStyle(highlighted ? accent : .secondary)
+                if let note = meal.note {
+                    Text(note)
+                        .font(.system(size: size - 6, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+            }
+            dishList(meal, size: size, spacing: spacing)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func dishList(_ meal: Meal, size: CGFloat, spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
             ForEach(meal.dishes, id: \.self) { dish in
                 HStack(spacing: 5) {
                     Image(systemName: dish.kind.symbol)
@@ -165,7 +196,7 @@ struct MealWidgetView: View {
                     Text(dish.name)
                         .font(.system(size: size, weight: .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.7)
                 }
             }
         }

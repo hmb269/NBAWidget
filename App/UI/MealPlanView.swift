@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 #if !LITE
 // 「菜谱」页：今天吃什么 + 一周菜单 + 每天固定 + 食材注意 + 采购清单
@@ -66,6 +67,8 @@ struct MealPlanView: View {
                     labeledRow(item.0, item.1)
                 }
             }
+
+            MealWidgetStyleCard()
         }
         .onAppear { now = Date() }
         .onChange(of: scenePhase) { _, phase in
@@ -179,6 +182,107 @@ struct MealPlanView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 10)
+    }
+}
+
+// MARK: - 今日菜单小组件外观
+
+struct MealWidgetStyleCard: View {
+    @State private var s = MealStyle.current
+    @State private var message: String?
+
+    var body: some View {
+        CardSection(title: "今日菜单小组件", footer: message ?? "改了几秒后小组件会自动变。「跟设置走」就是用设置页里所有小组件统一的配色") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("底色")
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
+                    followTile
+                        .onTapGesture { s.theme = -1 }
+                    ForEach(WidgetThemes.all) { t in
+                        ThemeSwatch(t: t, selected: s.theme == t.id)
+                            .onTapGesture { s.theme = t.id }
+                    }
+                }
+            }
+            .padding(.vertical, 10)
+            RowDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                Text("点缀色")
+                Text("标题和当前这一顿的颜色").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    ForEach(MealAccent.allCases) { a in
+                        Circle().fill(a.color)
+                            .frame(width: 28, height: 28)
+                            .overlay(Circle().stroke(Color.white, lineWidth: s.accent == a ? 2.5 : 0))
+                            .overlay {
+                                if s.accent == a {
+                                    Image(systemName: "checkmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(.white)
+                                }
+                            }
+                            .onTapGesture { s.accent = a }
+                    }
+                }
+            }
+            .padding(.vertical, 10)
+            RowDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                Text("挂件")
+                Text("挂在小组件右上角").font(.caption).foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
+                    ForEach(MealCharm.allCases) { c in
+                        VStack(spacing: 3) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(Color.white.opacity(0.06))
+                                if c == .none {
+                                    Image(systemName: "nosign").font(.system(size: 18)).foregroundStyle(.secondary)
+                                } else {
+                                    Text(c.emoji).font(.system(size: 24))
+                                }
+                            }
+                            .frame(height: 44)
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(s.charm == c ? mealAccent : Color.white.opacity(0.15), lineWidth: s.charm == c ? 2.5 : 0.8))
+                            Text(c.title).font(.system(size: 10))
+                                .foregroundStyle(s.charm == c ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { s.charm = c }
+                    }
+                }
+            }
+            .padding(.vertical, 10)
+        }
+        .task(id: s) {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, s.albumTitle != (MealStyle.savedTitle ?? MealStyle().albumTitle) else { return }
+            do {
+                try await MealStyle.save(s)
+                WidgetCenter.shared.reloadAllTimelines()
+                message = nil
+            } catch {
+                message = "保存失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// 「跟设置走」：用设置页统一的小组件配色
+    private var followTile: some View {
+        let selected = s.theme == -1
+        return VStack(spacing: 4) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(0.06))
+                Image(systemName: "gearshape.fill").font(.system(size: 16)).foregroundStyle(.secondary)
+            }
+            .frame(height: 44)
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(selected ? mealAccent : Color.white.opacity(0.15), lineWidth: selected ? 2.5 : 0.8))
+            Text("跟设置走").font(.system(size: 10))
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
     }
 }
 #endif
