@@ -171,7 +171,7 @@ struct MyNutritionView: View {
 
             if !dishStats.isEmpty { glucoseCard }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)], spacing: 12) {
                 ForEach(ordered) { n in
                     Button { detail = n } label: { metricCard(n) }
                         .buttonStyle(.plain)
@@ -298,27 +298,35 @@ struct MyNutritionView: View {
             .prefix(4)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
-                Text(n.rawValue).font(.subheadline.weight(.bold))
+                Text(n.rawValue).font(.subheadline.weight(.bold)).lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
             }
             Text(profile.status(n))
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(matters ? AppColor.down : .secondary)
-            if items.isEmpty {
-                Text("点开看全部排名").font(.caption2).foregroundStyle(.secondary)
-            } else {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, it in
-                    HStack(spacing: 3) {
-                        Text(it.0.names.first ?? it.0.name).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            // 固定 4 行：不够的用空行补齐，所有卡片一样高
+            let rows = Array(items)
+            ForEach(0..<4, id: \.self) { i in
+                HStack(spacing: 3) {
+                    if i < rows.count {
+                        Text(rows[i].0.names.first ?? rows[i].0.name).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
                         Spacer(minLength: 2)
-                        Text(n.text(it.1)).font(.caption2.monospacedDigit()).foregroundStyle(n.color(it.1))
+                        Text(n.text(rows[i].1)).font(.caption2.monospacedDigit()).foregroundStyle(n.color(rows[i].1))
+                    } else if i == 0 {
+                        Text("点开看全部排名").font(.caption2).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    } else {
+                        Text(" ").font(.caption)
+                        Spacer(minLength: 0)
                     }
                 }
+                .frame(height: 18)
             }
         }
         .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .glassCard(18)
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
