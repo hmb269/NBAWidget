@@ -27,12 +27,24 @@ enum DishKind {
 struct Dish: Hashable {
     let name: String
     let kind: DishKind
-    var note: String? = nil
+
+    /// 种类按菜名自动判断：有鱼虾蚝鲍这些是水产，有肉鸡牛猪这些是肉，其他算青菜
+    init(_ name: String) {
+        self.name = name
+        self.kind = MealPlan.kind(of: name)
+    }
 }
 
-struct Meal {
+struct Meal: Equatable {
     let dishes: [Dish]
-    var note: String? = nil
+
+    /// 有粉丝、芋头这类淀粉多的菜，提醒饭减半
+    var note: String? {
+        for d in dishes {
+            if let k = MealPlan.starchy.first(where: { d.name.contains($0) }) { return "有\(k)，饭减半" }
+        }
+        return nil
+    }
 }
 
 struct DayMenu {
@@ -42,34 +54,62 @@ struct DayMenu {
 }
 
 enum MealPlan {
-    private static func s(_ n: String, _ note: String? = nil) -> Dish { Dish(name: n, kind: .seafood, note: note) }
-    private static func m(_ n: String, _ note: String? = nil) -> Dish { Dish(name: n, kind: .meat, note: note) }
-    private static func v(_ n: String) -> Dish { Dish(name: n, kind: .veg) }
+    static let dayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
-    /// 周一到周日
-    static let week: [DayMenu] = [
+    static let seafoodWords = ["鱼", "虾", "蚝", "鲍", "蟹", "贝", "蛤", "鱿", "螺", "蛏", "海参", "带子", "墨斗"]
+    static let meatWords = ["肉", "牛", "猪", "鸡", "鸭", "鹅", "羊", "排骨", "腩", "肝", "火腿", "腊", "蛋"]
+    static let starchy = ["粉丝", "粉条", "芋头", "土豆", "红薯", "玉米", "南瓜", "莲藕", "山药", "年糕"]
+
+    static func kind(of name: String) -> DishKind {
+        if seafoodWords.contains(where: { name.contains($0) }) { return .seafood }
+        if meatWords.contains(where: { name.contains($0) }) { return .meat }
+        return .veg
+    }
+
+    private static func meal(_ names: String...) -> Meal { Meal(dishes: names.map(Dish.init)) }
+
+    /// 默认菜单（周一到周日），自己改过的那天以 MealStore 里的为准
+    static let defaultWeek: [DayMenu] = [
         DayMenu(title: "周一",
-                lunch: Meal(dishes: [s("西兰花炒虾仁"), m("香菇炒鸡片"), v("清炒上海青")]),
-                dinner: Meal(dishes: [m("葱爆牛肉"), m("芹菜炒瘦肉"), v("清炒杭白菜")])),
+                lunch: meal("西兰花炒虾仁", "香菇炒鸡片", "清炒上海青"),
+                dinner: meal("葱爆牛肉", "芹菜炒瘦肉", "清炒杭白菜")),
         DayMenu(title: "周二",
-                lunch: Meal(dishes: [s("山茶油煎三文鱼"), m("莴笋炒瘦肉"), v("蒜蓉西兰花")]),
-                dinner: Meal(dishes: [m("番茄炖牛肉", "汤少喝"), m("姬菇炒鸡胸肉"), v("清炒红菜苔")])),
+                lunch: meal("山茶油煎三文鱼", "莴笋炒瘦肉", "蒜蓉西兰花"),
+                dinner: meal("番茄炖牛肉（汤少喝）", "姬菇炒鸡胸肉", "清炒红菜苔")),
         DayMenu(title: "周三",
-                lunch: Meal(dishes: [s("香煎青花鱼"), m("红菜苔炒瘦肉"), v("清炒上海青")]),
-                dinner: Meal(dishes: [m("芹菜炒牛肉"), m("千张炒瘦肉丝"), v("清炒杭白菜")])),
+                lunch: meal("香煎青花鱼", "红菜苔炒瘦肉", "清炒上海青"),
+                dinner: meal("芹菜炒牛肉", "千张炒瘦肉丝", "清炒杭白菜")),
         DayMenu(title: "周四",
-                lunch: Meal(dishes: [m("西兰花炒鸡胸肉"), m("腐竹焖瘦肉"), v("清炒红菜苔")]),
-                dinner: Meal(dishes: [m("莴笋炒瘦肉片"), m("香菇蒸鸡"), v("蒜蓉白菜")])),
+                lunch: meal("西兰花炒鸡胸肉", "腐竹焖瘦肉", "清炒红菜苔"),
+                dinner: meal("莴笋炒瘦肉片", "香菇蒸鸡", "蒜蓉白菜")),
         DayMenu(title: "周五",
-                lunch: Meal(dishes: [s("清蒸三文鱼"), m("韭菜炒瘦肉丝"), v("蒜蓉西兰花")]),
-                dinner: Meal(dishes: [m("姬菇炒牛肉"), m("千张炒鸡丝"), v("清炒上海青")])),
+                lunch: meal("清蒸三文鱼", "韭菜炒瘦肉丝", "蒜蓉西兰花"),
+                dinner: meal("姬菇炒牛肉", "千张炒鸡丝", "清炒上海青")),
         DayMenu(title: "周六",
-                lunch: Meal(dishes: [s("蒜蓉蒸鲍鱼"), m("芹菜炒鸡胸肉"), v("清炒红菜苔")]),
-                dinner: Meal(dishes: [m("番茄炒牛肉"), m("粉丝白菜焖瘦肉"), v("清炒上海青")], note: "有粉丝，饭减半")),
+                lunch: meal("蒜蓉蒸鲍鱼", "芹菜炒鸡胸肉", "清炒红菜苔"),
+                dinner: meal("番茄炒牛肉", "粉丝白菜焖瘦肉", "清炒上海青")),
         DayMenu(title: "周日",
-                lunch: Meal(dishes: [s("蒜蓉粉丝蒸生蚝"), m("香菇炒瘦肉"), v("清炒杭白菜")], note: "有粉丝，饭减半"),
-                dinner: Meal(dishes: [m("葱爆牛肉"), m("腐竹焖鸡胸肉"), v("蒜蓉西兰花")])),
+                lunch: meal("蒜蓉粉丝蒸生蚝", "香菇炒瘦肉", "清炒杭白菜"),
+                dinner: meal("葱爆牛肉", "腐竹焖鸡胸肉", "蒜蓉西兰花")),
     ]
+
+    /// 现在用的菜单：改过的那天用自己改的
+    static var week: [DayMenu] {
+        let custom = MealStore.customDays
+        return (0..<7).map { custom[$0] ?? defaultWeek[$0] }
+    }
+
+    /// 默认菜单里出现过的菜，编辑时可以直接挑
+    static var commonDishes: [Dish] {
+        var seen = Set<String>()
+        var out: [Dish] = []
+        for d in (defaultWeek + week) {
+            for x in d.lunch.dishes + d.dinner.dishes where !seen.contains(x.name) {
+                seen.insert(x.name); out.append(x)
+            }
+        }
+        return out
+    }
 
     /// 0 = 周一 … 6 = 周日
     static func index(for date: Date = Date()) -> Int {

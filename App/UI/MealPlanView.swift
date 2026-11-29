@@ -9,18 +9,38 @@ private let mealAccent = Color(red: 0.40, green: 0.88, blue: 0.88)
 struct MealPlanView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var now = Date()
+    @State private var week = MealPlan.week
+    @State private var editing: EditDay?
+    @State private var replacing = false
 
     private var todayIndex: Int { MealPlan.index(for: now) }
-    private var today: DayMenu { MealPlan.week[todayIndex] }
+    private var today: DayMenu { week[todayIndex] }
 
     var body: some View {
         PageScroll(title: "菜谱", subtitle: "今天\(today.title) · 两个肉菜一个青菜") {
             todayCard
 
-            CardSection(title: "一周菜单", footer: "蓝色是水产，橙色是肉，绿色是青菜") {
-                ForEach(Array(MealPlan.week.enumerated()), id: \.offset) { i, day in
-                    if i > 0 { RowDivider() }
-                    dayRow(day, isToday: i == todayIndex)
+            CardSection(title: "一周菜单", footer: "点某一天就能改那天的菜。蓝色是水产，橙色是肉，绿色是青菜（按菜名自动认）") {
+                HStack {
+                    Text("买的食材不一样？").font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        replacing = true
+                    } label: {
+                        Label("换食材", systemImage: "arrow.left.arrow.right")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .padding(.vertical, 10)
+                ForEach(Array(week.enumerated()), id: \.offset) { i, day in
+                    RowDivider()
+                    Button {
+                        editing = EditDay(id: i)
+                    } label: {
+                        dayRow(day, isToday: i == todayIndex, custom: MealStore.isCustom(i))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -70,9 +90,15 @@ struct MealPlanView: View {
 
             MealWidgetStyleCard()
         }
-        .onAppear { now = Date() }
+        .onAppear { now = Date(); week = MealPlan.week }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { now = Date() }
+        }
+        .sheet(item: $editing) { e in
+            DayEditor(day: e.id, menu: week[e.id]) { week = MealPlan.week }
+        }
+        .sheet(isPresented: $replacing) {
+            ReplaceIngredientSheet { week = MealPlan.week }
         }
     }
 
@@ -88,6 +114,12 @@ struct MealPlanView: View {
                 Text(dinnerNow ? "下一顿：晚餐" : "下一顿：午餐")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(mealAccent)
+                Button {
+                    editing = EditDay(id: todayIndex)
+                } label: {
+                    Image(systemName: "pencil.circle.fill").font(.title3)
+                }
+                .buttonStyle(.borderless)
             }
             mealBlock("午餐", today.lunch, highlighted: !dinnerNow)
             mealBlock("晚餐", today.dinner, highlighted: dinnerNow)
@@ -116,9 +148,6 @@ struct MealPlanView: View {
                         .foregroundStyle(dish.kind.color)
                         .frame(width: 18)
                     Text(dish.name).font(.body.weight(highlighted ? .semibold : .regular))
-                    if let note = dish.note {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
-                    }
                 }
             }
         }
@@ -133,7 +162,7 @@ struct MealPlanView: View {
 
     // MARK: - 一周里的一天
 
-    private func dayRow(_ day: DayMenu, isToday: Bool) -> some View {
+    private func dayRow(_ day: DayMenu, isToday: Bool, custom: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(day.title).font(.subheadline.weight(.bold))
@@ -144,11 +173,21 @@ struct MealPlanView: View {
                         .background(Capsule().fill(mealAccent.opacity(0.25)))
                         .foregroundStyle(mealAccent)
                 }
+                if custom {
+                    Text("改过").font(.caption2.weight(.bold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.orange.opacity(0.22)))
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
             }
             mealLine("午", day.lunch)
             mealLine("晚", day.dinner)
         }
         .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func mealLine(_ label: String, _ meal: Meal) -> some View {
@@ -169,7 +208,6 @@ struct MealPlanView: View {
         for (i, d) in dishes.enumerated() {
             if i > 0 { result = result + Text("、").foregroundColor(.secondary) }
             result = result + Text(d.name).foregroundColor(d.kind.color)
-            if let note = d.note { result = result + Text("（\(note)）").foregroundColor(.secondary) }
         }
         return result
     }

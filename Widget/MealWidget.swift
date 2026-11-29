@@ -16,6 +16,7 @@ struct MealProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<MealEntry>) -> Void) {
         RefreshSettings.refreshFromAlbum()   // 读外观设置
         MealStyle.refreshFromAlbum()
+        MealStore.refreshFromAlbum()       // 读自己改过的菜单
         let now = Date()
         let cal = Calendar.current
         let start = cal.startOfDay(for: now)
