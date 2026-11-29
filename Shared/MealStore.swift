@@ -87,29 +87,37 @@ enum MealStore {
         guard st == .authorized || st == .limited else { return }
         var t: [String: String] = [:]
         for c in albums() {
-            if let title = c.localizedTitle, let r = decode(title) { t[String(r.0)] = title }
+            if let title = c.localizedTitle, let r = decode(title) { t[r.1 + "-" + String(r.0)] = title }
         }
         titles = t
     }
 
-    /// App 里调用：保存这周的某一天（和底子一样就记成「默认」）
-    static func save(day i: Int, lunch: [String], dinner: [String]) async throws {
-        let def = MealPlan.base(for: Date())[i]
-        let wk = MealPlan.weekKey(of: Date())
+    /// App 里调用：保存某一周的某一天（默认这周；和底子一样就记成「默认」）
+    static func save(day i: Int, weekOf date: Date = Date(), lunch: [String], dinner: [String]) async throws {
+        let def = MealPlan.base(for: date)[i]
+        let wk = MealPlan.weekKey(of: date)
         let isDefault = lunch.map(clean).filter { !$0.isEmpty } == def.lunch.dishes.map(\.name)
             && dinner.map(clean).filter { !$0.isEmpty } == def.dinner.dishes.map(\.name)
         let newTitle = isDefault ? defaultTitle(day: i, week: wk) : title(day: i, week: wk, lunch: lunch, dinner: dinner)
 
         var t = titles
-        t[String(i)] = newTitle
+        t[wk + "-" + String(i)] = newTitle
+        // 旧版只按周几存，过期的顺手清掉
+        let thisWeek = MealPlan.weekKey(of: Date())
+        t = t.filter { decode($0.value).map { $0.1 >= thisWeek } ?? false }
+        t[wk + "-" + String(i)] = newTitle
         titles = t
 
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
             throw NSError(domain: "阿波", code: 1, userInfo: [NSLocalizedDescriptionKey: "没有相册权限，小组件读不到改过的菜单（App 里已经改好了）"])
         }
+        // 同一周同一天的相簿优先；没有就拿这天已经过期（早于这周）的相簿来改名；再没有才新建
         let dayPrefix = prefix + MealPlan.dayNames[i] + "·"
-        if let col = albums().first(where: { $0.localizedTitle?.hasPrefix(dayPrefix) == true }) {
+        let mine = albums().filter { $0.localizedTitle?.hasPrefix(dayPrefix) == true }
+        let same = mine.first { ($0.localizedTitle).flatMap(decode)?.1 == wk }
+        let stale = mine.first { (($0.localizedTitle).flatMap(decode)?.1 ?? "") < thisWeek }
+        if let col = same ?? stale {
             if col.localizedTitle != newTitle {
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetCollectionChangeRequest(for: col)?.title = newTitle

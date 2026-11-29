@@ -32,7 +32,7 @@ struct MealPlanView: View {
                 ForEach(Array(week.enumerated()), id: \.offset) { i, day in
                     if i > 0 { RowDivider() }
                     Button {
-                        editing = MealEditDay(id: i)
+                        editing = MealEditDay(index: i)
                     } label: {
                         dayRow(day, isToday: i == todayIndex, custom: MealStore.isCustom(i))
                     }
@@ -44,7 +44,12 @@ struct MealPlanView: View {
                 CardSection(title: "下周菜单（\(Self.md.string(from: next.start)) 起自动换上）", footer: next.note) {
                     ForEach(Array(next.days.enumerated()), id: \.offset) { i, day in
                         if i > 0 { RowDivider() }
-                        dayRow(day, isToday: false, custom: false, editable: false)
+                        Button {
+                            editing = MealEditDay(index: i, date: next.start)
+                        } label: {
+                            dayRow(day, isToday: false, custom: MealStore.customDays(weekOf: next.start)[i] != nil)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -67,7 +72,10 @@ struct MealPlanView: View {
             }
         }
         .sheet(item: $editing) { e in
-            DayEditor(day: e.id, menu: week[e.id]) { week = MealPlan.week }
+            DayEditor(day: e.index, date: e.date, menu: MealPlan.week(for: e.date)[e.index]) {
+                week = MealPlan.week
+                upcoming = MealPlan.upcoming
+            }
         }
     }
 
@@ -99,8 +107,6 @@ struct MealPlanView: View {
         let date = tomorrow ? (Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now) : now
         let day = tomorrow ? MealPlan.day(for: date) : today
         let dinnerNow = !tomorrow && MealPlan.isDinnerTime(now)
-        // 明天还在这周才能改（周日的「明天」是下周一）
-        let sameWeek = MealPlan.weekStart(of: date) == MealPlan.weekStart(of: now)
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("\(tomorrow ? "明天" : "今天") \(day.title)", systemImage: tomorrow ? "sunrise.fill" : "fork.knife")
@@ -111,14 +117,12 @@ struct MealPlanView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(mealAccent)
                 }
-                if sameWeek {
-                    Button {
-                        editing = MealEditDay(id: MealPlan.index(for: date))
-                    } label: {
-                        Image(systemName: "pencil.circle.fill").font(.title3)
-                    }
-                    .buttonStyle(.borderless)
+                Button {
+                    editing = MealEditDay(index: MealPlan.index(for: date), date: date)
+                } label: {
+                    Image(systemName: "pencil.circle.fill").font(.title3)
                 }
+                .buttonStyle(.borderless)
             }
             mealBlock("午餐", day.lunch, highlighted: tomorrow || !dinnerNow)
             mealBlock("晚餐", day.dinner, highlighted: tomorrow || dinnerNow)

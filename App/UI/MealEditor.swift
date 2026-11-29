@@ -5,7 +5,9 @@ import WidgetKit
 // 菜谱编辑：改某一天的菜、一键把一周里的某样食材换成另一样
 
 struct MealEditDay: Identifiable {
-    let id: Int   // 0 = 周一
+    let index: Int      // 0 = 周一
+    var date = Date()   // 改的是哪一周（这周 / 下周）
+    var id: String { MealPlan.weekKey(of: date) + "-\(index)" }
 }
 
 struct EditDish: Identifiable, Equatable {
@@ -17,6 +19,7 @@ struct EditDish: Identifiable, Equatable {
 
 struct DayEditor: View {
     let day: Int
+    let date: Date
     let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var lunch: [EditDish]
@@ -24,16 +27,18 @@ struct DayEditor: View {
     @State private var saving = false
     @State private var errorText: String?
 
-    init(day: Int, menu: DayMenu, onSaved: @escaping () -> Void) {
+    init(day: Int, date: Date = Date(), menu: DayMenu, onSaved: @escaping () -> Void) {
         self.day = day
+        self.date = date
         self.onSaved = onSaved
         _lunch = State(initialValue: menu.lunch.dishes.map { EditDish(name: $0.name) })
         _dinner = State(initialValue: menu.dinner.dishes.map { EditDish(name: $0.name) })
     }
 
     private var dayName: String { MealPlan.dayNames[day] }
-    private var def: DayMenu { MealPlan.base(for: Date())[day] }
-    private var fromClaude: Bool { MealRemote.menu(for: Date()) != nil }
+    private var def: DayMenu { MealPlan.base(for: date)[day] }
+    private var fromClaude: Bool { MealRemote.menu(for: date) != nil }
+    private var nextWeek: Bool { MealPlan.weekStart(of: date) > MealPlan.weekStart(of: Date()) }
 
     var body: some View {
         NavigationStack {
@@ -55,14 +60,14 @@ struct DayEditor: View {
                         dinner = def.dinner.dishes.map { EditDish(name: $0.name) }
                     }
                 } footer: {
-                    Text("原来 午：\(def.lunch.dishes.map(\.name).joined(separator: "、"))\n原来 晚：\(def.dinner.dishes.map(\.name).joined(separator: "、"))\n改的只管这一周，下周会回到 Claude 排的（或默认）菜单")
+                    Text("原来 午：\(def.lunch.dishes.map(\.name).joined(separator: "、"))\n原来 晚：\(def.dinner.dishes.map(\.name).joined(separator: "、"))\n改的只管\(nextWeek ? "下周" : "这一周")。新写的菜名会自动收进「我的菜库」")
                 }
 
                 if let errorText {
                     Section { Text(errorText).font(.footnote).foregroundStyle(.red) }
                 }
             }
-            .navigationTitle("改\(dayName)的菜")
+            .navigationTitle("改\(nextWeek ? "下周" : "")\(dayName)的菜")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -163,7 +168,12 @@ struct DayEditor: View {
         errorText = nil
         Task {
             do {
-                try await MealStore.save(day: day, lunch: lunch.map(\.name), dinner: dinner.map(\.name))
+                // 新写的菜名先收进菜库（就算后面相册没权限也不影响）
+                let known = Set(DishLibrary.dishes(from: MealHistory.meals(days: 180)).map(\.name))
+                for n in (lunch + dinner).map({ MealStore.clean($0.name) }) where !n.isEmpty && !known.contains(n) {
+                    DishLibrary.add(n)
+                }
+                try await MealStore.save(day: day, weekOf: date, lunch: lunch.map(\.name), dinner: dinner.map(\.name))
                 WidgetCenter.shared.reloadAllTimelines()
                 onSaved()
                 dismiss()

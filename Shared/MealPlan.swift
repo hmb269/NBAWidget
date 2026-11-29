@@ -116,7 +116,7 @@ enum MealPlan {
     /// 已经排好的下周菜单（周一的日期 + 7 天）
     static var upcoming: (start: Date, days: [DayMenu], note: String?)? {
         guard let r = MealRemote.upcoming, let s = r.startDate else { return nil }
-        return (s, base(for: s), r.note)
+        return (s, week(for: s), r.note)
     }
 
     /// Claude 给某天的一句提醒
