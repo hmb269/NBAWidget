@@ -171,10 +171,14 @@ struct MyNutritionView: View {
 
             if !dishStats.isEmpty { glucoseCard }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)], spacing: 12) {
-                ForEach(ordered) { n in
-                    Button { detail = n } label: { metricCard(n) }
-                        .buttonStyle(.plain)
+            // 两张一排，同一排强制一样高
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                let list = ordered
+                ForEach(Array(stride(from: 0, to: list.count, by: 2)), id: \.self) { i in
+                    GridRow {
+                        cardButton(list[i])
+                        if i + 1 < list.count { cardButton(list[i + 1]) } else { Color.clear }
+                    }
                 }
             }
 
@@ -291,6 +295,12 @@ struct MyNutritionView: View {
 
     // MARK: 每项一张小卡：外面显示我常吃的
 
+    private func cardButton(_ n: Nutrient) -> some View {
+        Button { detail = n } label: { metricCard(n) }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func metricCard(_ n: Nutrient) -> some View {
         let matters = profile.matters(n)
         let items = mine.compactMap { f in n.value(f).map { (f, $0) } }
@@ -326,7 +336,7 @@ struct MyNutritionView: View {
             }
         }
         .padding(12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassCard(18)
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
