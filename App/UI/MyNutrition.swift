@@ -64,6 +64,18 @@ private let protein: [String: Double] = [
     "生蚝": 9, "豆腐": 8, "千张": 25,
 ]
 
+// MARK: - 升糖指数 GI（葡萄糖 = 100）
+// 来源：Atkinson 等 2008《国际 GI 表》（Diabetes Care）常见食物汇总；燕麦饭用国内数据。
+// 鱼、肉、蛋、青菜几乎不含碳水，不算 GI。
+
+private let giFoods: [(String, Double)] = [
+    ("白粥", 78), ("土豆（煮）", 78), ("即食燕麦粥", 79), ("西瓜", 76), ("白面包", 75),
+    ("白米饭", 73), ("糙米饭", 68), ("小米粥", 67), ("南瓜（煮）", 64), ("红薯（煮）", 63),
+    ("燕麦粥（传统燕麦片）", 55), ("芋头（煮）", 53), ("米粉", 53), ("甜玉米", 52), ("香蕉", 51),
+    ("意大利面", 49), ("橙子", 43), ("燕麦饭", 42), ("牛奶", 39), ("胡萝卜（煮）", 39),
+    ("脱脂牛奶", 37), ("苹果", 36), ("鹰嘴豆", 28),
+]
+
 /// 一项要注意的指标
 private struct Concern: Identifiable {
     let id: String
@@ -88,7 +100,7 @@ struct MyNutritionView: View {
         VStack(spacing: 14) {
             profileCard
             ForEach(concerns) { c in concernCard(c) }
-            Text("数值是每 100 克生重的大约值，只用来比高低。来源：嘌呤—Kaneko 2014 日本食物嘌呤表；胆固醇、脂肪、蛋白质、维生素—美国农业部 FoodData Central；草酸只分等级。指标只存在这台手机里。")
+            Text("数值是每 100 克生重的大约值，只用来比高低。来源：GI—Atkinson 2008 国际 GI 表；嘌呤—Kaneko 2014 日本食物嘌呤表；胆固醇、脂肪、蛋白质、维生素—美国农业部 FoodData Central；草酸只分等级。指标只存在这台手机里。")
                 .font(.caption2).foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
         }
@@ -179,6 +191,16 @@ struct MyNutritionView: View {
                                 leftTitle: "餐后偏高的菜", left: Array(high),
                                 rightTitle: "餐后稳的菜", right: Array(low), goodLeft: false))
         }
+
+        // 升糖指数
+        let gBad = (p.ogtt2h ?? 0) >= 7.8
+        let byGI = giFoods.sorted { $0.1 > $1.1 }
+        list.append(Concern(id: "gi", title: "升糖指数 GI", status: gBad ? "糖耐量偏高，主食要挑" : "主食参考",
+                            bad: gBad,
+                            advice: "GI 越高升糖越快（≥70 快，≤55 慢）。同样是米，熬成粥比米饭快；米饭里掺鹰嘴豆、燕麦能慢下来。鱼肉蛋青菜几乎没有碳水，不算 GI。GI 低也要看吃多少，先吃菜和肉、饭最后吃",
+                            leftTitle: "升糖快", left: byGI.prefix(8).map { ($0.0, "\(Int($0.1))") },
+                            rightTitle: "升糖慢", right: byGI.reversed().prefix(8).map { ($0.0, "\(Int($0.1))") },
+                            goodLeft: false))
 
         // 胆固醇
         let cholBad = (p.chol ?? 0) >= 5.2 || (p.ldl ?? 0) >= 3.4
