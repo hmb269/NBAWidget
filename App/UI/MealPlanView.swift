@@ -49,11 +49,11 @@ struct MealPlanView: View {
                 }
             }
 
-            IngredientLibraryCard()
-
-            MealHistoryCard()
+            DishLibraryCard()
 
             ClaudeCopyCard()
+
+            MealHistoryCard()
 
             MealWidgetStyleCard()
         }
