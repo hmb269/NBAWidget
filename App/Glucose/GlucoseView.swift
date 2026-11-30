@@ -378,6 +378,15 @@ struct GlucoseView: View {
                 updateMedia(r.id, note: note, photos: photos)
             }
         }
+        .task {
+            // 补一下最近两天还没填菜和运动量的记录（比如这次更新前同步的）
+            let since = Date().addingTimeInterval(-48 * 3600)
+            let foods = GlucoseFoods.all
+            let ids = GlucoseLocal.load().filter {
+                $0.date > since && ((foods[$0.id] ?? []).isEmpty || !($0.note ?? "").contains("饭后"))
+            }.map(\.id)
+            await GlucoseAutoFill.fill(ids: Set(ids))
+        }
         .onReceive(NotificationCenter.default.publisher(for: .glucoseDataChanged)) { _ in
             records = GlucoseLocal.load()
             tags = GlucoseTags.all
