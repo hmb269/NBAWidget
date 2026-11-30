@@ -98,6 +98,12 @@ struct MealPlanView: View {
 
     /// 拿 Claude 排的新菜单
     private func sync(manual: Bool) async {
+        // 把「哪项指标不正常」告诉小组件（大号小组件的「这顿对你」分析要用）
+        let p = HealthProfile.saved
+        if !p.isEmpty, HealthFlags.current != p.flags {
+            await HealthFlags.save(p.flags)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         let changed = await MealRemote.update()
         now = Date()
         week = MealPlan.week

@@ -28,6 +28,14 @@ struct HealthProfile: Codable, Equatable {
     }
     func save() {
         if let d = try? JSONEncoder().encode(self) { UserDefaults.standard.set(d, forKey: Self.key) }
+        let f = flags
+        Task { await HealthFlags.save(f) }   // 小组件只拿得到「哪项不正常」
+    }
+
+    /// 只有是/否的开关，给小组件用
+    var flags: HealthFlags {
+        isEmpty ? HealthFlags()
+            : HealthFlags(glucose: glucoseBad, chol: cholBad, vitDLow: vitDLow, stone: stone, thin: thin, uric: uricHigh)
     }
 
     /// 解析「总胆固醇X LDL X 尿酸X 维生素D X 糖耐量2小时X 结石有 身高X 体重X」这样的一行（X 是数字）

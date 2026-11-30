@@ -1,6 +1,5 @@
 import SwiftUI
 
-#if !LITE
 // 食材营养库：每 100 克生重的大约值（品种、产地、做法不同差别很大，只用来比高低）。
 // 来源：
 //   嘌呤 —— Kaneko 等 2014《Bio Pharm Bull》日本 270 多种食物嘌呤表
@@ -189,6 +188,12 @@ enum NutritionData {
         f("西兰花", .veg, [], pu: 70, ch: 0, c: 89, ox: 0),
         f("花菜", .veg, ["菜花"], pu: 57, ch: 0, c: 48, ox: 0),
         f("包菜", .veg, ["卷心菜", "椰菜", "甘蓝", "绿甘蓝", "紫甘蓝"], pu: 3, ch: 0, c: 37, ox: 0),
+        f("莴笋", .veg, ["青笋", "莴苣"], ch: 0, c: 20),
+        f("菜心", .veg, ["菜薹"], ch: 0),
+        f("红菜苔", .veg, ["红菜薹", "菜苔"], ch: 0),
+        f("黄心乌", .veg, ["乌塌菜", "塌菜"], ch: 0),
+        f("茭白", .veg, [], ch: 0),
+        f("豆苗", .veg, ["豌豆苗"], ch: 0),
         f("大白菜", .veg, ["白菜", "娃娃菜", "白菜心"], pu: 7, ch: 0, c: 27, ox: 0),
         f("上海青", .veg, ["小白菜", "青菜", "杭白菜"], ch: 0, c: 45, ox: 0),
         f("生菜", .veg, ["油麦菜"], ch: 0, c: 9, ox: 0),
@@ -222,6 +227,7 @@ enum NutritionData {
         // 主食
         f("白米饭", .staple, ["米饭", "大米", "白饭"], pu: 26, ch: 0, fa: 0.3, pr: 3, gi: 73, ox: 1),
         f("糙米饭", .staple, ["糙米"], pu: 37, ch: 0, gi: 68, ox: 2),
+        f("粉丝", .staple, ["绿豆粉丝"], ch: 0, gi: 39, note: "绿豆粉丝升糖不算快，但一把粉丝也顶小半碗饭"),
         f("白粥", .staple, ["粥", "米粥"], ch: 0, gi: 78, note: "同样的米，熬成粥比米饭升糖快"),
         f("燕麦粥（传统燕麦片）", .staple, ["燕麦", "燕麦饭"], ch: 0, gi: 55, ox: 0),
         f("即食燕麦片", .staple, [], ch: 0, gi: 79),
@@ -256,9 +262,28 @@ enum NutritionData {
         return exact + fuzzy
     }
 
-    /// 菜名里包含的食材（菜库里的菜 → 我常吃的食材）
+    /// 菜名里包含的食材（菜库里的菜 → 我常吃的食材）。
+    /// 同一个位置有长名字匹配到就不算短的：「杭白菜」不算「大白菜」，「莴笋」不算「竹笋」。
     static func ingredients(in dishes: [String]) -> [NutriFood] {
-        foods.filter { f in dishes.contains { d in f.names.contains { d.contains($0) } } }
+        var ids = Set<String>()
+        for d in dishes {
+            var hits: [(NutriFood, Range<String.Index>)] = []
+            for f in foods {
+                for n in f.names {
+                    var from = d.startIndex
+                    while let r = d.range(of: n, range: from..<d.endIndex) {
+                        hits.append((f, r)); from = r.upperBound
+                    }
+                }
+            }
+            for h in hits {
+                let covered = hits.contains { o in
+                    o.0.id != h.0.id && o.1.lowerBound <= h.1.lowerBound && o.1.upperBound >= h.1.upperBound
+                        && d.distance(from: o.1.lowerBound, to: o.1.upperBound) > d.distance(from: h.1.lowerBound, to: h.1.upperBound)
+                }
+                if !covered { ids.insert(h.0.id) }
+            }
+        }
+        return foods.filter { ids.contains($0.id) }
     }
 }
-#endif

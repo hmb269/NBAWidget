@@ -18,6 +18,7 @@ struct MealProvider: TimelineProvider {
         RefreshSettings.refreshFromAlbum()   // 读外观设置
         MealStyle.refreshFromAlbum()
         MealStore.refreshFromAlbum()       // 读自己改过的菜单
+        HealthFlags.refreshFromAlbum()     // 读哪项指标不正常（大号的「这顿对你」分析用）
         Task {
             // 看看 Claude 有没有排新菜单（拿不到就用上次存的）
             if (MealRemote.lastChecked.map { Date().timeIntervalSince($0) > 30 * 60 } ?? true) {
@@ -102,7 +103,7 @@ struct MealWidget: Widget {
             MealWidgetView(now: entry.date).mealTheme()
         }
         .configurationDisplayName("今日菜单")
-        .description("今天午餐和晚餐吃什么。点下面的一到日看那天的菜，点空白处刷新菜单。外观在 App「菜谱」页最下面改。")
+        .description("今天午餐和晚餐吃什么；大号下面还会分析这一顿对你身体的好坏。点一到日看那天的菜，点空白处刷新。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
@@ -255,27 +256,57 @@ struct MealWidgetView: View {
         }
     }
 
-    // MARK: 大：今天 + 明天
+    // MARK: 大：上面今天两顿，下面「这一顿对你身体」的分析
 
     private var large: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        // 今天：两点前分析午餐，之后分析晚餐；看别的日子默认午餐
+        let mealName = dinnerNow ? "晚餐" : "午餐"
+        let meal = dinnerNow ? day.dinner : day.lunch
+        let insights = Array(MealAnalysis.analyze(meal).prefix(5))
+        let verdict = MealAnalysis.verdict(insights)
+        return VStack(alignment: .leading, spacing: 0) {
             header("\(titleWord) · \(day.title)\(isToday || isTomorrow ? "" : " · " + dateText)", charmSize: 26)
-            Spacer(minLength: 10)
-            twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 16, spacing: 8)
-            Spacer(minLength: 10)
-            Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
-            Spacer(minLength: 10)
-            Text("\(isToday ? "明天" : "第二天") · \(tomorrow.title)")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 6)
-            twoSides(tomorrow, highlightDinner: false, highlightLunch: false, size: 13, spacing: 5)
-                .opacity(0.8)
             Spacer(minLength: 8)
-            Text(MealPlan.tip(for: target) ?? "先吃青菜，再吃肉，最后吃饭")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            twoSides(day, highlightDinner: highlightDinner, highlightLunch: highlightLunch, size: 15, spacing: 6)
+            Spacer(minLength: 8)
+            Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Image(systemName: "heart.text.square.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(accent)
+                Text("这顿\(mealName)对你")
+                    .font(.system(size: 12, weight: .bold))
+                Spacer(minLength: 0)
+                if !insights.isEmpty {
+                    Text(verdict.0)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(verdict.1)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(verdict.1.opacity(0.16)))
+                }
+            }
+            Spacer(minLength: 6)
+            if insights.isEmpty {
+                Text(MealPlan.tip(for: target) ?? "先吃青菜，再吃肉，最后吃饭")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(insights, id: \.self) { it in
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Image(systemName: it.symbol)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(it.color)
+                            Text(it.text)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                }
+            }
             Spacer(minLength: 8)
             dayPicker
         }
