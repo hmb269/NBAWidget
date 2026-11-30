@@ -276,6 +276,8 @@ struct GlucoseRecordSheet: View {
     @State private var adding = false
     @State private var viewing: GlucosePhoto?
     @State private var foods: [String] = []
+    @State private var noteTags: [String] = NoteTags.all
+    @State private var editingTags = false
 
     init(record: GlucoseRecord, tag: String?, owner: String, missing: Set<String>,
          onSave: @escaping (String?, [GlucosePhoto]) -> Void) {
@@ -424,24 +426,48 @@ struct GlucoseRecordSheet: View {
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(["饭后散步", "运动了", "吃了甜食", "吃得多", "吃得少", "熬夜了"], id: \.self) { q in
-                        Button(q) {
-                            // 已经写过的不重复加
-                            guard !note.contains(q) else { return }
-                            note = note.isEmpty ? q : note + "，" + q
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .fixedSize()
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(note.contains(q) ? Color.accentColor.opacity(0.3) : Color.white.opacity(0.08)))
+                    ForEach(noteTags, id: \.self) { q in
+                        Button(q) { toggleTag(q) }
+                            .font(.footnote.weight(.semibold))
+                            .fixedSize()
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(note.contains(q) ? Color.accentColor.opacity(0.3) : Color.white.opacity(0.08)))
                     }
+                    Button { editingTags = true } label: {
+                        Label("编辑", systemImage: "slider.horizontal.3")
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .fixedSize()
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().stroke(Color.accentColor.opacity(0.5), lineWidth: 1))
                 }
             }
+            Text("点标签加到备注，再点一次去掉").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .sheet(isPresented: $editingTags, onDismiss: { noteTags = NoteTags.all }) {
+            NoteTagsEditor()
         }
         .padding(18)
         .glassCard(24)
+    }
+
+    /// 点一下加到备注，已经有了再点就去掉
+    private func toggleTag(_ q: String) {
+        if note.contains(q) {
+            var t = note
+            for pat in ["，" + q, "," + q, q + "，", q] {
+                if let r = t.range(of: pat) { t.removeSubrange(r); break }
+            }
+            note = t.trimmingCharacters(in: .whitespaces)
+        } else {
+            let sep = note.isEmpty || note.hasSuffix("，") || note.hasSuffix("；") ? "" : "，"
+            note += sep + q
+        }
     }
 
     private var timeText: String {
@@ -764,4 +790,63 @@ extension View {
     func cloudBackup(isPresented: Binding<Bool>, onResult: @escaping (String) -> Void) -> some View {
         modifier(CloudBackupModifier(isPresented: isPresented, onResult: onResult))
     }
+}
+
+
+// MARK: - 备注常用标签（可以自己增删、排序）
+
+enum NoteTags {
+    private static let key = "glucoseNoteTags"
+    static let defaults = ["撸铁了", "深蹲了", "饭后散步", "吃得少", "吃得正常", "吃得有点多", "吃了甜食", "熬夜了"]
+    static var all: [String] {
+        get { UserDefaults.standard.stringArray(forKey: key) ?? defaults }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+}
+
+struct NoteTagsEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var tags: [String] = NoteTags.all
+    @State private var input = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        TextField("新标签，比如：深蹲了", text: $input)
+                            .onSubmit(add)
+                        Button("添加", action: add)
+                            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+                Section {
+                    ForEach(tags, id: \.self) { t in Text(t) }
+                        .onDelete { tags.remove(atOffsets: $0); save() }
+                        .onMove { tags.move(fromOffsets: $0, toOffset: $1); save() }
+                } header: {
+                    Text("左滑删除，按住右边拖动排序")
+                }
+                Section {
+                    Button("恢复默认") { tags = NoteTags.defaults; save() }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("备注常用标签")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func add() {
+        let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if !tags.contains(t) { tags.append(t); save() }
+        input = ""
+    }
+
+    private func save() { NoteTags.all = tags }
 }
