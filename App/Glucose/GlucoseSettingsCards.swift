@@ -70,9 +70,13 @@ struct GlucoseSyncCard: View {
             sync.onFinished = { readings, serial in
                 Task { @MainActor in
                     let incoming = GlucoseStore.records(from: readings, serial: serial)
+                    let before = Set(GlucoseLocal.load().map(\.id))
                     let (list, added) = GlucoseLocal.merge(incoming, into: GlucoseLocal.load())
                     GlucoseLocal.save(list)
                     changed()
+                    // 新记录自动填上菜谱里的菜和饭后运动量
+                    let newIDs = Set(list.map(\.id)).subtracting(before)
+                    Task { await GlucoseAutoFill.fill(ids: newIDs) }
                     message = "读到 \(readings.count) 条，新增 \(added) 条。到「血糖」页标好测量人和餐点后，点「写入健康」"
                     // 同步完自动跳到「血糖」页去标记
                     if !readings.isEmpty {

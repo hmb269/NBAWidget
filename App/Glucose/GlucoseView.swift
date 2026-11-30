@@ -598,6 +598,13 @@ struct GlucoseView: View {
         tags = GlucoseTags.all
         // 标签改了马上同步到健康（小组件按健康里的标签画曲线）
         if let cur = records.first(where: { $0.id == r.id }) { syncHealth(cur) }
+        // 标了餐点后，自动填菜谱里那顿的菜和饭后运动量
+        Task {
+            if await GlucoseAutoFill.fill(ids: [r.id]) > 0 {
+                records = GlucoseLocal.load()
+                if let cur = records.first(where: { $0.id == r.id }) { syncHealth(cur) }
+            }
+        }
     }
 
     private func label(_ r: GlucoseRecord) -> String? { tags[r.id] ?? GlucoseTags.auto(r) }
