@@ -6,6 +6,8 @@ struct LotteryFavoritesPane: View {
     let onCheck: (LotteryGame, [LotteryBet]) -> Void
 
     @State private var favs: [LotteryGame: [LotteryBet]] = [:]
+    @State private var toast: String?
+    @State private var buying: Set<LotteryGame> = []
 
     var body: some View {
         VStack(spacing: 14) {
@@ -31,7 +33,7 @@ struct LotteryFavoritesPane: View {
                 }, onToggleAdded: { bet in
                     if let i = favs[g]?.firstIndex(where: { $0.id == bet.id }) { favs[g]?[i].added.toggle() }
                     LotteryFavorites.save(favs[g] ?? [], for: g)
-                })
+                }, buying: buying.contains(g), onBuy: { bets in buy(g, bets) })
             }
 
             // 添加收藏
@@ -50,8 +52,47 @@ struct LotteryFavoritesPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassCard(22)
         }
+        .overlay(alignment: .top) {
+            if let t = toast {
+                Text(t)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Capsule().fill(.ultraThinMaterial))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.15)))
+                    .shadow(radius: 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .padding(.top, 4)
+            }
+        }
         .onAppear(perform: reload)
         .onReceive(NotificationCenter.default.publisher(for: .lotteryFavsChanged)) { _ in reload() }
+    }
+
+    /// 「这期买了」：按现在在卖的期号存成待开奖的票
+    private func buy(_ g: LotteryGame, _ bets: [LotteryBet]) {
+        guard !buying.contains(g) else { return }
+        buying.insert(g)
+        Task {
+            // 大乐透追加和不追加分开成两张票（金额不一样）
+            var issue = "", added = 0, already = 0, failed = false
+            for group in Dictionary(grouping: bets, by: \.added).values {
+                switch await LotteryTickets.buyFavorite(g, bets: group) {
+                case .added(let i): issue = i; added += group.count
+                case .already(let i): issue = i; already += group.count
+                case .failed: failed = true
+                }
+            }
+            buying.remove(g)
+            let msg: String
+            if failed && issue.isEmpty { msg = "没拿到当前期号，检查一下网络再试" }
+            else if added > 0 { msg = "已加入「彩票」待开奖：\(g.name) 第\(issue)期 \(added) 注" + (already > 0 ? "（\(already) 注之前加过）" : "") }
+            else { msg = "\(g.name) 第\(issue)期 这几注已经加过了" }
+            UINotificationFeedbackGenerator().notificationOccurred(added > 0 ? .success : .warning)
+            withAnimation(.spring(response: 0.35)) { toast = msg }
+            try? await Task.sleep(for: .seconds(2.8))
+            withAnimation { if toast == msg { toast = nil } }
+        }
     }
 
     private func reload() {
@@ -66,6 +107,8 @@ private struct FavoriteGameCard: View {
     let onDelete: (LotteryBet) -> Void
     let onMultiple: (LotteryBet, Int) -> Void
     let onToggleAdded: (LotteryBet) -> Void
+    var buying = false
+    let onBuy: ([LotteryBet]) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -109,6 +152,10 @@ private struct FavoriteGameCard: View {
                         }
                         Spacer(minLength: 0)
                         Menu {
+                            Button("这期买了", systemImage: "cart.badge.plus") { onBuy([b]) }
+                            if bets.count > 1 {
+                                Button("这期全部买了（\(bets.count) 注）", systemImage: "cart.fill.badge.plus") { onBuy(bets) }
+                            }
                             if game == .dlt {
                                 Button(b.added ? "改成不追加" : "改成追加投注", systemImage: "plus.circle") { onToggleAdded(b) }
                             }
@@ -116,6 +163,11 @@ private struct FavoriteGameCard: View {
                         } label: {
                             Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.secondary)
                         }
+                        Button { onBuy([b]) } label: {
+                            Label("买了", systemImage: "cart.badge.plus").font(.subheadline.weight(.semibold))
+                        }
+                        .glassButton()
+                        .disabled(buying)
                         Button { onCheck([b]) } label: {
                             Label("对奖", systemImage: "checkmark.seal").font(.subheadline.weight(.semibold))
                         }

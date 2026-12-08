@@ -22,6 +22,7 @@ struct MyTicket: Codable, Identifiable, Hashable {
     var savedAt = Date()          // 扫票时间
     var ticketNo: String = ""     // 票号
     var amount: Double?           // 投注金额（票面）
+    var fromFavorite: Bool? = nil // 从「收藏」里点「买了」加的（没有票面照片）
 
     /// 投注金额：票面没认出就按注数算
     var cost: Double {
@@ -115,6 +116,39 @@ enum LotteryTickets {
     }
 
     static func delete(_ id: String) { save(load().filter { $0.id != id }) }
+
+    /// 现在在卖的期号：最近开奖那期 + 1（跨年从 001 开始）
+    static func nextIssue(_ g: LotteryGame) async -> String? {
+        var list = (try? await LotteryAPI.history(g, count: 30)) ?? []
+        if list.isEmpty { list = LotteryAPI.cached(g) }
+        guard let latest = list.max(by: { (LotteryAPI.issueNumber($0.issue) ?? 0) < (LotteryAPI.issueNumber($1.issue) ?? 0) }),
+              let v = Int(latest.issue) else { return nil }
+        let short = latest.issue.count == 5
+        let latestYear = short ? 2000 + v / 1000 : v / 1000
+        let year = Calendar.current.component(.year, from: Date())
+        if year > latestYear { return short ? String(format: "%02d001", year % 100) : "\(year)001" }
+        return String(format: "%0\(latest.issue.count)d", v + 1)
+    }
+
+    enum BuyResult { case added(String), already(String), failed }
+
+    /// 收藏的号码「这期买了」：存成一张待开奖的票（同一期同样的号码只存一次）
+    static func buyFavorite(_ g: LotteryGame, bets: [LotteryBet]) async -> BuyResult {
+        guard !bets.isEmpty, let issue = await nextIssue(g) else { return .failed }
+        let added = bets.contains { $0.added }
+        let key = MyTicket.key(game: g, from: issue, to: "", multiple: 1, added: added, bets: bets)
+        if load().contains(where: { $0.id == key || ($0.fromFavorite == true && $0.game == g && $0.issueFrom == issue
+            && Set($0.lotteryBets.map { $0.text(g) }) == Set(bets.map { $0.text(g) })) }) {
+            return .already(issue)
+        }
+        var list = load()
+        let mb = bets.map { MyTicket.Bet(front: $0.front, back: $0.back, multiple: max(1, $0.multiple), pick: $0.pick, added: $0.added) }
+        var t = MyTicket(id: key, game: g, issueFrom: issue, issueTo: "", multiple: 1, added: added, bets: mb, photo: nil)
+        t.fromFavorite = true
+        list.append(t)
+        save(list)
+        return .added(issue)
+    }
 
     private static func small(_ img: UIImage) -> Data? {
         let maxSide: CGFloat = 900
@@ -259,7 +293,7 @@ struct LotteryTicketsPane: View {
         let red = Color(red: 1, green: 0.4, blue: 0.35)
         let f = Self.timeFmt
         return VStack(alignment: .leading, spacing: 0) {
-            Text("票号：" + (t.ticketNo.isEmpty ? "未识别" : t.ticketNo.replacingOccurrences(of: "-", with: "")))
+            Text(t.fromFavorite == true ? "★ 收藏号码 · 自己买的" : "票号：" + (t.ticketNo.isEmpty ? "未识别" : t.ticketNo.replacingOccurrences(of: "-", with: "")))
                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.7)
                 .padding(.bottom, 10)
@@ -275,7 +309,7 @@ struct LotteryTicketsPane: View {
                         Text("元" + (t.periods > 1 ? " · \(t.periods)期" : ""))
                     }
                     .font(.subheadline)
-                    Text("扫票时间：" + f.string(from: t.savedAt)).font(.caption).foregroundStyle(.secondary)
+                    Text((t.fromFavorite == true ? "加入时间：" : "扫票时间：") + f.string(from: t.savedAt)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 4) {
