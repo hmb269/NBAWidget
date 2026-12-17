@@ -8,6 +8,8 @@ struct NBAWidgetBundle: WidgetBundle {
 #if LITE
         FertilityWidget()
         HealthWidget()
+        AirWidget()
+        AirListWidget()
         WaterWidget()
         PillWidget()
 #else
