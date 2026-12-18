@@ -345,6 +345,20 @@ enum HealthService {
         }
     }
 
+    /// 删掉某一次称重（按称重时刻找）。只能删「阿波」自己写进去的，别的 App / 手动在健康里加的删不了
+    enum DeleteResult { case deleted, notOurs, notFound }
+    static func deleteWeight(at time: Date) async throws -> DeleteResult {
+        try await store.requestAuthorization(toShare: [massType], read: [massType])
+        let samples = try await quantitySamples(massType, from: time.addingTimeInterval(-1), to: time.addingTimeInterval(1), limit: 10)
+        guard !samples.isEmpty else { return .notFound }
+        // 一条一条删：别的来源写的会被健康 App 拒绝
+        var ok = 0
+        for smp in samples {
+            if (try? await store.delete(smp)) != nil { ok += 1 }
+        }
+        return ok > 0 ? .deleted : .notOurs
+    }
+
     // MARK: - 带缓存的读取（锁屏时读不到就显示上一次的值）
 
     static func load<T: Codable>(_ key: String, keepFor hours: Double = 24, _ fetch: () async throws -> T?) async -> Reading<T> {

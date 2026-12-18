@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 import Charts
 
 /// 健康首页卡片点进去的详情：最近 7 / 30 天的变化
@@ -49,6 +50,8 @@ struct HealthDetailView: View {
     @State private var scoreParts: [Date: [Double]] = [:]   // 每晚的 时长 / 就寝 / 中断
     @State private var scoreSel: Date?
     @State private var weighTimes: [Date: Date] = [:]  // 体重：每天实际称重的时刻
+    @State private var deleting: (Date, Double)?        // 要删的那次称重（时刻、公斤）
+    @State private var deleteMsg: String?
 
     private var picked: DayValue? {
         guard let s = selected else { return nil }
@@ -308,10 +311,46 @@ struct HealthDetailView: View {
                     }
                 }
                 .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    if kind == .weight, let t = weighTimes[v.date] {
+                        Button("删除这次称重（\(Self.clock(t))）", systemImage: "trash", role: .destructive) {
+                            deleting = (t, v.value)
+                        }
+                    }
+                }
             }
         }
         .padding(.horizontal, 16)
         .glassCard(22)
+        .confirmationDialog("删除这次称重？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let d = deleting { Task { await deleteWeight(d.0) } }
+            }
+        } message: {
+            if let d = deleting { Text(dayText(d.0, weekday: true) + " " + Self.clock(d.0) + "  " + kind.format(d.1) + " 公斤，会从健康 App 里删掉") }
+        }
+        .alert(deleteMsg ?? "", isPresented: Binding(get: { deleteMsg != nil }, set: { if !$0 { deleteMsg = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+    }
+
+    private func deleteWeight(_ t: Date) async {
+        do {
+            switch try await HealthService.deleteWeight(at: t) {
+            case .deleted:
+                WidgetCenter.shared.reloadAllTimelines()
+                await load()
+            case .notOurs:
+                deleteMsg = "这条不是阿波写进去的（比如秤自己的 App 或手动加的），要到健康 App 里删：浏览 › 身体测量 › 体重 › 显示所有数据，左滑删除。"
+            case .notFound:
+                deleteMsg = "没找到这条记录，可能已经删掉了"
+                await load()
+            }
+        } catch {
+            deleteMsg = "删除失败：" + error.localizedDescription
+        }
     }
 
     // 读取
