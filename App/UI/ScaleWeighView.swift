@@ -450,8 +450,9 @@ struct ScaleLinkView: View {
                     .buttonStyle(.plain)
                 }
             }
-            Text(link.me.isEmpty ? "选一下你自己，小组件才知道该领谁的" : "这台手机领「\(link.me)」的体重。绿点 = 现在在家")
-                .font(.caption).foregroundStyle(.secondary)
+            Text(link.me.isEmpty ? "⚠️ 还没选：点一下你自己的名字，小组件才知道该领谁的" : "这台手机领「\(link.me)」的体重。绿点 = 现在在家")
+                .font(.caption.weight(link.me.isEmpty ? .semibold : .regular))
+                .foregroundStyle(link.me.isEmpty ? Color.orange : Color.secondary)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -460,7 +461,16 @@ struct ScaleLinkView: View {
 
     private func recordsCard(_ st: ScaleState) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("最近称的").font(.subheadline.weight(.semibold)).padding(.bottom, 8)
+            HStack {
+                Text("最近称的").font(.subheadline.weight(.semibold))
+                Spacer()
+                if !st.items.isEmpty {
+                    Button("全部清空", role: .destructive) { Task { await remove(nil) } }
+                        .font(.caption.weight(.semibold))
+                }
+            }
+            .padding(.bottom, 8)
+            Text("长按某一条可以删掉（只删 ESP32 上的记录，不动健康 App）").font(.caption2).foregroundStyle(.tertiary).padding(.bottom, 6)
             if st.items.isEmpty {
                 Text("今天还没人称").font(.caption).foregroundStyle(.secondary)
             }
@@ -482,11 +492,29 @@ struct ScaleLinkView: View {
                     }
                 }
                 .padding(.vertical, 8)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("删掉这条", systemImage: "trash", role: .destructive) { Task { await remove(it.id) } }
+                }
+            }
+            if let f = st.frames, !f.isEmpty {
+                DisclosureGroup("排查：秤最近发的包") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(f, id: \.self) { Text($0).font(.system(size: 10, design: .monospaced)).textSelection(.enabled) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(20)
+    }
+
+    private func remove(_ id: Int?) async {
+        do { try await ScaleClient.delete(link, id: id) } catch { self.error = error.localizedDescription }
+        await connect()
     }
 
     private func who(_ it: ScaleState.Item) -> String {

@@ -104,6 +104,7 @@ struct ScaleState: Decodable {
     var liveAgo: Int?
     var people: [Person]
     var items: [Item]
+    var frames: [String]?
 }
 
 enum ScaleClient {
@@ -151,6 +152,10 @@ enum ScaleClient {
         _ = try await send(l, path: "/api/scale/claim", body: ["id": id, "who": l.me], timeout: timeout)
     }
 
+    static func delete(_ l: ScaleLink, id: Int?) async throws {
+        _ = try await send(l, path: "/api/scale/del", body: id.map { ["id": $0] } ?? ["all": true], timeout: 4)
+    }
+
     static func release(_ l: ScaleLink, id: Int) async {
         _ = try? await send(l, path: "/api/scale/release", body: ["id": id, "who": l.me], timeout: 4)
     }
@@ -190,19 +195,18 @@ enum ScaleSync {
     static func run(timeout: TimeInterval = 4) async -> Int {
         ScaleLinkStore.refreshFromAlbum()
         guard let l = ScaleLinkStore.load(), l.ready, let st = try? await ScaleClient.state(l, timeout: timeout) else { return 0 }
+        // 领过了但还没写进健康的（上次写失败）
         var n = 0
-        for it in st.items.sorted(by: { $0.ago > $1.ago }) where !isWritten(it) {
-            if it.claimedBy == l.me {
-                // 领过了但还没写进健康（上次写失败）
-                if (try? await write(it)) != nil { n += 1 }
-                continue
-            }
-            guard claimable(it, me: l.me) else { continue }
+        for it in st.items where it.claimedBy == l.me && !isWritten(it) && it.ago <= maxAgeSec {
+            if (try? await write(it)) != nil { n += 1 }
+        }
+        // 只领最新的那一次：同一次称重 ESP32 可能记了好几条
+        if n == 0, let it = st.items.filter({ claimable($0, me: l.me) && !isWritten($0) }).min(by: { $0.ago < $1.ago }) {
             do {
                 try await ScaleClient.claim(l, id: it.id, timeout: timeout)
                 try await write(it)
                 n += 1
-            } catch { continue }
+            } catch {}
         }
         return n
     }
