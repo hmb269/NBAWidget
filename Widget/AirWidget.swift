@@ -47,6 +47,7 @@ struct AirProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AirEntry>) -> Void) {
+        RefreshSettings.refreshFromAlbum()   // 读小组件配色
         Task {
             let e = await fetchWithDeadline(14)
             // 空气变化慢：正常 15 分钟刷一次（系统也会限制次数）；连不上时 10 分钟后再试
@@ -153,9 +154,16 @@ extension View {
         if accessory {
             self.containerBackground(for: .widget) { Color.clear }
         } else {
-            self.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(skin.background)
-                .containerBackground(for: .widget) { skin.background }
+            if RefreshSettings.current.theme != 0 {
+                // 设置里选了小组件配色：和其它小组件一样用那个底色
+                self.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(widgetBackground)
+                    .containerBackground(widgetBackground, for: .widget)
+            } else {
+                self.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(skin.background)
+                    .containerBackground(for: .widget) { skin.background }
+            }
         }
     }
 }
@@ -517,7 +525,7 @@ struct AirListWidgetView: View {
 
 struct AirWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "AboAirWidget", provider: AirProvider()) { e in AirWidgetView(e: e) }
+        StaticConfiguration(kind: "AboAirWidget", provider: AirProvider()) { e in AirWidgetView(e: e).widgetTheme() }
             .configurationDisplayName("空气")
             .description("小号看 CO₂，中号看全部读数，大号多一条 24 小时 CO₂ 曲线。点一下刷新。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline])
@@ -527,7 +535,7 @@ struct AirWidget: Widget {
 
 struct AirListWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "AboAirList", provider: AirProvider()) { e in AirListWidgetView(e: e) }
+        StaticConfiguration(kind: "AboAirList", provider: AirProvider()) { e in AirListWidgetView(e: e).widgetTheme() }
             .configurationDisplayName("空气 · 列表")
             .description("CO₂、PM2.5、温度、湿度列成一张表，超标的会变色。")
             .supportedFamilies([.systemSmall])
