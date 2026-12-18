@@ -150,6 +150,7 @@ enum AppColor {
 
 struct RootView: View {
     @State private var tab = 0
+    @State private var weighing = false   // abo://weigh 打开称体重
     @Environment(\.scenePhase) private var scenePhase
 
 #if LITE
@@ -199,6 +200,10 @@ struct RootView: View {
         // 点「今日菜单」小组件 → 打开菜谱页
         .onOpenURL { url in
             if url.scheme == "abo", url.host == "meal" { tab = 2 }
+            if url.scheme == "abo", url.host == "weigh" { weighing = true }
+        }
+        .sheet(isPresented: $weighing) {
+            NavigationStack { ScaleWeighView() }
         }
 #endif
         .onChange(of: scenePhase) { _, phase in

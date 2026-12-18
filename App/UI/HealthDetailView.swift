@@ -64,6 +64,13 @@ struct HealthDetailView: View {
                 }
                 .pickerStyle(.segmented)
 
+                if kind == .weight {
+                    NavigationLink { ScaleWeighView() } label: {
+                        Label("上秤称重（自动记录）", systemImage: "scalemass.fill").frame(maxWidth: .infinity)
+                    }
+                    .glassButton()
+                }
+
                 VStack(alignment: .leading, spacing: 12) {
                     header
                     if loading && values.isEmpty {
