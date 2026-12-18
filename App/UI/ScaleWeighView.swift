@@ -377,7 +377,15 @@ struct ScaleLinkView: View {
         .navigationTitle("ESP32 自动称重")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .task { if link.ready || !link.host.isEmpty { await connect() } }
+        .task {
+            await connect()
+            // 开着这个页面时每 3 秒刷新一次，称完马上能看到
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { break }
+                if let st = try? await ScaleClient.state(link, timeout: 3) { state = st; error = nil }
+            }
+        }
         .refreshable { await connect() }
     }
 

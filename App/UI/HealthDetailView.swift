@@ -326,7 +326,7 @@ struct HealthDetailView: View {
         .confirmationDialog("删除这次称重？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                if let d = deleting { Task { await deleteWeight(d.0) } }
+                if let d = deleting { Task { await deleteWeight(d.0, kg: d.1) } }
             }
         } message: {
             if let d = deleting { Text(dayText(d.0, weekday: true) + " " + Self.clock(d.0) + "  " + kind.format(d.1) + " 公斤，会从健康 App 里删掉") }
@@ -336,10 +336,11 @@ struct HealthDetailView: View {
         }
     }
 
-    private func deleteWeight(_ t: Date) async {
+    private func deleteWeight(_ t: Date, kg: Double) async {
         do {
             switch try await HealthService.deleteWeight(at: t) {
             case .deleted:
+                await ScaleSync.forget(kg: kg, at: t)
                 WidgetCenter.shared.reloadAllTimelines()
                 await load()
             case .notOurs:

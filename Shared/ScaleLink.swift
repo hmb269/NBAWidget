@@ -190,6 +190,14 @@ enum ScaleSync {
         written.append(key(it))
     }
 
+    /// 在健康里删了一次称重：ESP32 上对应的那条也删掉（同样的公斤数、前后 3 分钟内）
+    static func forget(kg: Double, at date: Date) async {
+        guard let l = ScaleLinkStore.load(), l.ready, let st = try? await ScaleClient.state(l, timeout: 4) else { return }
+        for it in st.items where abs(it.kg - kg) < 0.005 && abs(it.date.timeIntervalSince(date)) < 180 {
+            try? await ScaleClient.delete(l, id: it.id)
+        }
+    }
+
     /// 小组件点一下时调用：领走能领的，写进健康。返回写进去的条数。不会抛错，失败就算了（下次再点）
     @discardableResult
     static func run(timeout: TimeInterval = 4) async -> Int {
