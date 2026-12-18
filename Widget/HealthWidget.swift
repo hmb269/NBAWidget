@@ -632,6 +632,8 @@ struct RefreshHealthIntent: AppIntent {
     init() {}
     // 点空白处：取消图上选中的点，恢复正常显示；按钮点完后系统会重新跑一次时间线，读到最新数据
     func perform() async throws -> some IntentResult {
+        // 家里 ESP32 收到秤上的体重：领走自己的那次写进健康，下面重新读健康就能显示
+        await ScaleSync.run()
         GlucosePrefs.clearSelection()
         WeightSelection.clear()
         WaterLog.clearUndo()

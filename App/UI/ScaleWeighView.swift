@@ -196,6 +196,20 @@ struct ScaleWeighView: View {
                     .glassButton()
                 }
                 ForEach($records) { $r in recordRow($r) }
+                NavigationLink { ScaleLinkView() } label: {
+                    HStack {
+                        Image(systemName: "sensor.fill").foregroundStyle(accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("用家里的 ESP32 自动称重").font(.subheadline.weight(.semibold))
+                            Text("不用开这个页面：称完点一下健康小组件就进健康").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                    .glassCard(18)
+                }
+                .buttonStyle(.plain)
                 tips
             }
             .padding(20)
@@ -329,5 +343,194 @@ struct ScaleWeighView: View {
 
     private func timeText(_ d: Date) -> String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d)
+    }
+}
+
+// MARK: - 家里 ESP32 自动称重（不用开 App：称完点一下健康小组件）
+
+struct ScaleLinkView: View {
+    @State private var link = ScaleLinkStore.load() ?? ScaleLink()
+    @State private var state: ScaleState?
+    @State private var loading = false
+    @State private var error: String?
+    @State private var toast: String?
+
+    private let accent = Color(red: 0.80, green: 0.55, blue: 1.0)
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                howCard
+                connectCard
+                if let st = state {
+                    meCard(st)
+                    recordsCard(st)
+                }
+                if let t = toast {
+                    Text(t).font(.footnote.weight(.semibold)).foregroundStyle(.green)
+                }
+            }
+            .padding(16)
+            .padding(.bottom, 80)
+        }
+        .background(AppBackground())
+        .navigationTitle("ESP32 自动称重")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .task { if link.ready || !link.host.isEmpty { await connect() } }
+        .refreshable { await connect() }
+    }
+
+    private var howCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("怎么用", systemImage: "scalemass.fill").font(.headline).foregroundStyle(accent)
+            Text("家里的 ESP32「阿波在家」一直在听秤的广播。站上秤，数字稳定了它就记下这一次。下秤后**点一下健康小组件**，这次体重就写进你的健康 App，不用开 App。")
+            Text("分人：称的时候只有一个人在家，就只能算他的；两个人都在家，谁先点小组件算谁的。只领半小时内称的。")
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassCard(20)
+    }
+
+    private var connectCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("连接 ESP32").font(.subheadline.weight(.semibold))
+            TextField("地址，默认 abo-presence.local", text: $link.host)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .keyboardType(.URL)
+                .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06)))
+            SecureField("管理网页密码（没设就空着）", text: $link.pass)
+                .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06)))
+            Button { Task { await connect() } } label: {
+                HStack {
+                    if loading { ProgressView().controlSize(.small) }
+                    Text(state == nil ? "连接" : "重新连接")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .glassButton()
+            .disabled(loading)
+            if let e = error {
+                Text(e).font(.caption).foregroundStyle(.orange)
+            } else if let st = state {
+                Text("已连上" + (st.ip.map { " · \($0)" } ?? "") + (st.live.map { String(format: " · 秤上最近 %.2f 公斤", $0) } ?? ""))
+                    .font(.caption).foregroundStyle(.green)
+            }
+            Text("要在家里的 Wi-Fi 下。第一次会问「允许查找本地网络上的设备」，点允许。")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(20)
+    }
+
+    private func meCard(_ st: ScaleState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("我是谁").font(.subheadline.weight(.semibold))
+            if st.people.isEmpty {
+                Text("ESP32 里还没有成员，先在路由管家里加").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                ForEach(st.people) { p in
+                    Button {
+                        link.me = p.name
+                        Task { await save() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if link.me == p.name { Image(systemName: "checkmark") }
+                            Text(p.name)
+                            Circle().fill(p.home ? Color.green : Color.gray).frame(width: 6, height: 6)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Capsule().fill(link.me == p.name ? accent.opacity(0.3) : Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text(link.me.isEmpty ? "选一下你自己，小组件才知道该领谁的" : "这台手机领「\(link.me)」的体重。绿点 = 现在在家")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(20)
+    }
+
+    private func recordsCard(_ st: ScaleState) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("最近称的").font(.subheadline.weight(.semibold)).padding(.bottom, 8)
+            if st.items.isEmpty {
+                Text("今天还没人称").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Array(st.items.reversed().enumerated()), id: \.element.id) { i, it in
+                if i > 0 { Divider().overlay(Color.white.opacity(0.06)) }
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(format: "%.2f 公斤", it.kg)).font(.subheadline.weight(.bold).monospacedDigit())
+                        Text(timeText(it.date) + " · " + who(it)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if it.claimedBy == link.me && !link.me.isEmpty {
+                        Text(ScaleSync.isWritten(it) ? "已进健康" : "是我的").font(.caption.weight(.semibold)).foregroundStyle(.green)
+                    } else if it.claimedBy.isEmpty && (it.owner.isEmpty || it.owner == link.me) && !link.me.isEmpty {
+                        Button("是我的") { Task { await take(it) } }
+                            .font(.caption.weight(.semibold)).glassButton()
+                    } else if !it.claimedBy.isEmpty {
+                        Text(it.claimedBy).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(20)
+    }
+
+    private func who(_ it: ScaleState.Item) -> String {
+        if !it.claimedBy.isEmpty { return "已归 \(it.claimedBy)" }
+        if !it.owner.isEmpty { return "只有\(it.owner)在家" }
+        return it.home.isEmpty ? "等认领" : it.home.joined(separator: "、") + "都在家，等认领"
+    }
+
+    private func timeText(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm" : "M月d日 HH:mm"
+        return f.string(from: d)
+    }
+
+    private func connect() async {
+        loading = true; error = nil
+        defer { loading = false }
+        if link.host.trimmingCharacters(in: .whitespaces).isEmpty { link.host = "abo-presence.local" }
+        do {
+            let st = try await ScaleClient.state(link)
+            state = st
+            if let ip = st.ip, !ip.isEmpty { link.ip = ip }
+            if link.me.isEmpty, st.people.count == 1 { link.me = st.people[0].name }
+            await save()
+        } catch {
+            self.error = "连不上：" + error.localizedDescription
+        }
+    }
+
+    private func save() async {
+        await ScaleLinkStore.save(link)
+        // 小组件要能写体重：先在 App 里拿到写入权限
+        let t = HKQuantityType(.bodyMass)
+        try? await HealthService.store.requestAuthorization(toShare: [t], read: [t])
+    }
+
+    private func take(_ it: ScaleState.Item) async {
+        do {
+            try await ScaleClient.claim(link, id: it.id)
+            try await ScaleSync.write(it)
+            WidgetCenter.shared.reloadAllTimelines()
+            toast = String(format: "%.2f 公斤已写进健康", it.kg)
+        } catch {
+            self.error = error.localizedDescription
+        }
+        await connect()
     }
 }
