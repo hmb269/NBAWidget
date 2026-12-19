@@ -364,6 +364,7 @@ struct ScaleLinkView: View {
                 connectCard
                 if let st = state {
                     meCard(st)
+                    expireCard
                     recordsCard(st)
                 }
                 if let t = toast {
@@ -393,7 +394,7 @@ struct ScaleLinkView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("怎么用", systemImage: "scalemass.fill").font(.headline).foregroundStyle(accent)
             Text("家里的 ESP32「阿波在家」一直在听秤的广播。站上秤，数字稳定了它就记下这一次。下秤后**点一下健康小组件**，这次体重就写进你的健康 App，不用开 App。")
-            Text("分人：称的时候只有一个人在家，就只能算他的；两个人都在家，谁先点小组件算谁的。只领半小时内称的。")
+            Text("分人：称的时候只有一个人在家，就只能算他的；两个人都在家，谁先点小组件算谁的。称完 \(link.expireMin) 分钟没人领就作废，过了再点小组件也不记，免得记到别人身上。")
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -467,6 +468,39 @@ struct ScaleLinkView: View {
         .glassCard(20)
     }
 
+    // 多久没领就作废：两台手机最好设成一样
+    private var expireCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("多久没领就作废").font(.subheadline.weight(.semibold))
+                Spacer()
+                Stepper("\(link.expireMin) 分钟", value: $link.expireMin, in: 1...120)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .fixedSize()
+            }
+            HStack(spacing: 8) {
+                ForEach([3, 5, 10, 15, 30], id: \.self) { m in
+                    Button { link.expireMin = m } label: {
+                        Text("\(m) 分")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Capsule().fill(link.expireMin == m ? accent.opacity(0.3) : Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("称完超过这个时间还没点小组件，这次称重就作废：之后谁点都不会记进健康。每台手机按自己设的时间算，所以老婆手机上的「阿波」也要装新版、设一下。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(20)
+        .onChange(of: link.expireMin) {
+            let l = link
+            Task { await ScaleLinkStore.save(l) }
+        }
+    }
+
     private func recordsCard(_ st: ScaleState) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -492,6 +526,8 @@ struct ScaleLinkView: View {
                     Spacer()
                     if it.claimedBy == link.me && !link.me.isEmpty {
                         Text(ScaleSync.isWritten(it) ? "已进健康" : "是我的").font(.caption.weight(.semibold)).foregroundStyle(.green)
+                    } else if ScaleSync.isExpired(it, link) {
+                        Text("已作废").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     } else if it.claimedBy.isEmpty && (it.owner.isEmpty || it.owner == link.me) && !link.me.isEmpty {
                         Button("是我的") { Task { await take(it) } }
                             .font(.caption.weight(.semibold)).glassButton()
@@ -527,6 +563,7 @@ struct ScaleLinkView: View {
 
     private func who(_ it: ScaleState.Item) -> String {
         if !it.claimedBy.isEmpty { return "已归 \(it.claimedBy)" }
+        if ScaleSync.isExpired(it, link) { return "超过 \(link.expireMin) 分钟没人领" }
         if !it.owner.isEmpty { return "只有\(it.owner)在家" }
         return it.home.isEmpty ? "等认领" : it.home.joined(separator: "、") + "都在家，等认领"
     }
@@ -559,6 +596,10 @@ struct ScaleLinkView: View {
     }
 
     private func take(_ it: ScaleState.Item) async {
+        if ScaleSync.isExpired(it, link) {
+            error = "称完超过 \(link.expireMin) 分钟，这次已经作废了"
+            return
+        }
         do {
             try await ScaleClient.claim(link, id: it.id)
             try await ScaleSync.write(it)

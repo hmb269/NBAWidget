@@ -13,8 +13,21 @@ struct ScaleLink: Codable, Equatable {
     var ip = ""            // 测试连接时记下的 IP（小组件用它更稳）
     var pass = ""          // ESP32 管理网页密码（没设就空着）
     var me = ""            // 我在 ESP32 里的名字
+    var expireMin = 10     // 称完多少分钟没人领就作废，过了再点小组件也不记
 
     var ready: Bool { !me.isEmpty && !(host.isEmpty && ip.isEmpty) }
+    var expireSec: Int { min(max(expireMin, 1), 120) * 60 }
+
+    init() {}
+    // 旧版存的设置里没有 expireMin：缺的字段用默认值，不能整个读不出来
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? "abo-presence.local"
+        ip = try c.decodeIfPresent(String.self, forKey: .ip) ?? ""
+        pass = try c.decodeIfPresent(String.self, forKey: .pass) ?? ""
+        me = try c.decodeIfPresent(String.self, forKey: .me) ?? ""
+        expireMin = try c.decodeIfPresent(Int.self, forKey: .expireMin) ?? 10
+    }
 }
 
 enum ScaleLinkStore {
@@ -165,7 +178,7 @@ enum ScaleClient {
 
 enum ScaleSync {
     private static let writtenKey = "scaleWrittenKeys"
-    static let maxAgeSec = 30 * 60      // 只领半小时内称的
+    static let retryAgeSec = 30 * 60    // 已经领到手、上次没写进健康的，半小时内还补写
 
     private static func key(_ it: ScaleState.Item) -> String {
         "\(Int(it.date.timeIntervalSince1970 / 60))-\(Int((it.kg * 100).rounded()))"
@@ -176,9 +189,14 @@ enum ScaleSync {
     }
     static func isWritten(_ it: ScaleState.Item) -> Bool { written.contains(key(it)) }
 
-    /// 这一条能不能自动领：没人领、半小时内、只有我在家或者两个人都在家
-    static func claimable(_ it: ScaleState.Item, me: String) -> Bool {
-        it.claimedBy.isEmpty && it.ago <= maxAgeSec && (it.owner.isEmpty || it.owner == me)
+    /// 没人领、而且称完超过设定的分钟数：作废，谁点都不记
+    static func isExpired(_ it: ScaleState.Item, _ l: ScaleLink) -> Bool {
+        it.claimedBy.isEmpty && it.ago > l.expireSec
+    }
+
+    /// 这一条能不能自动领：没人领、没作废、只有我在家或者两个人都在家
+    static func claimable(_ it: ScaleState.Item, _ l: ScaleLink) -> Bool {
+        it.claimedBy.isEmpty && !isExpired(it, l) && (it.owner.isEmpty || it.owner == l.me)
     }
 
     /// 写进健康（按实际称重时间）
@@ -205,11 +223,11 @@ enum ScaleSync {
         guard let l = ScaleLinkStore.load(), l.ready, let st = try? await ScaleClient.state(l, timeout: timeout) else { return 0 }
         // 领过了但还没写进健康的（上次写失败）
         var n = 0
-        for it in st.items where it.claimedBy == l.me && !isWritten(it) && it.ago <= maxAgeSec {
+        for it in st.items where it.claimedBy == l.me && !isWritten(it) && it.ago <= retryAgeSec {
             if (try? await write(it)) != nil { n += 1 }
         }
         // 只领最新的那一次：同一次称重 ESP32 可能记了好几条
-        if n == 0, let it = st.items.filter({ claimable($0, me: l.me) && !isWritten($0) }).min(by: { $0.ago < $1.ago }) {
+        if n == 0, let it = st.items.filter({ claimable($0, l) && !isWritten($0) }).min(by: { $0.ago < $1.ago }) {
             do {
                 try await ScaleClient.claim(l, id: it.id, timeout: timeout)
                 try await write(it)
