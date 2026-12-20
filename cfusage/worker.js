@@ -3,7 +3,7 @@
 // 需要的变量（Worker → 设置 → 变量和机密）：
 //   ACCOUNTS  机密。每行一个账号：名字 账号ID Token（账号ID可省略，Token 能看到的账号会自动列出来）
 //   KEY       机密。访问密码，自己随便定，网页和小组件都要用
-const VER = '1.0';
+const VER = '1.1';
 
 // 免费额度（Workers Free 计划）。每天的额度在 UTC 0 点 = 北京时间 8 点清零
 const LIM = {
@@ -57,7 +57,7 @@ async function api(req, env, url) {
   const fresh = url.searchParams.get('fresh') === '1';
   const now = Date.now();
   let data = null;
-  if (MEM && MEM.key === ck && now - MEM.at < (fresh ? 30e3 : CACHE_SEC * 1e3)) data = MEM.data;
+  if (MEM && MEM.key === ck && now - MEM.at < (fresh ? 60e3 : CACHE_SEC * 1e3)) data = MEM.data;
   const cacheReq = new Request('https://cfyl.cache/usage/' + ck);
   if (!data && !fresh) {
     try {
@@ -137,7 +137,12 @@ async function gql(token, acct, body) {
   });
   const j = await r.json().catch(() => null);
   if (!j) throw new Error('HTTP ' + r.status);
-  if (j.errors && j.errors.length) throw new Error(j.errors.map(e => e.message).join('；'));
+  if (j.errors && j.errors.length) {
+    const err = new Error(j.errors.map(e => e.message).join('；'));
+    // 出错的是哪个别名（viewer.accounts.0.<别名>）
+    err.aliases = j.errors.map(e => Array.isArray(e.path) ? e.path[3] : null).filter(Boolean);
+    throw err;
+  }
   const a = j.data && j.data.viewer && j.data.viewer.accounts && j.data.viewer.accounts[0];
   if (!a) throw new Error('没有这个账号的权限');
   return a;
@@ -152,6 +157,19 @@ async function tryQ(token, acct, bodies) {
   throw last;
 }
 
+// 每个账号上次读到的数据（限流时先拿来显示，只用今天的）
+const LASTMEM = {};
+async function saveLast(id, r, at) {
+  LASTMEM[id] = { at, r };
+  try { await caches.default.put(new Request('https://cfyl.cache/last/' + id), new Response(JSON.stringify({ at, r }), { headers: { 'cache-control': 'max-age=86400' } })); } catch (e) {}
+}
+async function loadLast(id, t0) {
+  let v = LASTMEM[id];
+  if (!v) { try { const h = await caches.default.match(new Request('https://cfyl.cache/last/' + id)); if (h) v = await h.json(); } catch (e) {} }
+  return v && v.at >= t0 ? JSON.parse(JSON.stringify(v)) : null;
+}
+const bjTime = t => new Date(t + 8 * 36e5).toISOString().slice(11, 16);
+
 const ymd = t => new Date(t).toISOString().slice(0, 10);
 const iso = t => new Date(t).toISOString().slice(0, 19) + 'Z';
 
@@ -164,7 +182,19 @@ async function collect(accts0) {
   const tmNext = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
   const T = { now, t0, t7, tm, tmNext, D0: ymd(t0), D1: ymd(t0 - 864e5), D7: ymd(t7), T0: iso(t0), T7: iso(t7), TM: iso(tm), T2: iso(t0 - 864e5) };
   const accts = await expand(accts0);
-  const results = await Promise.all(accts.slice(0, 5).map(a => a.err ? Promise.resolve({ name: a.name, ok: false, err: a.err, items: [] }) : oneAccount(a, T)));
+  // 一个账号一个账号地查，别同时发太多
+  const results = [];
+  for (const a of accts.slice(0, 5)) {
+    if (a.err) { results.push({ name: a.name, ok: false, err: a.err, items: [] }); continue; }
+    let r;
+    try { r = await oneAccount(a, T); } catch (e) { r = { name: a.name, ok: false, err: '出错了：' + e.message, rate: isRate(e), items: [] }; }
+    if (r.ok) await saveLast(a.id, r, T.now);
+    else if (r.rate) {
+      const old = await loadLast(a.id, T.t0);
+      if (old) { old.r.stale = old.at; old.r.warn = ['Cloudflare 限流，先显示 ' + bjTime(old.at) + ' 的数据，过几分钟再刷新']; r = old.r; }
+    }
+    results.push(r);
+  }
   if (accts.length > 5) results.push({ name: '其余账号', ok: false, err: '一次最多看 5 个账号，多的请再部署一个', items: [] });
 
   let worst = null;
@@ -175,35 +205,97 @@ async function collect(accts0) {
   return { v: VER, at: new Date(now).toISOString(), reset: new Date(t0 + 864e5).toISOString(), dayStart: new Date(t0).toISOString(), accounts: results, worst };
 }
 
+// 哪些写法这个账号不支持（记住，下次合并查询时跳过）。键：账号ID/数据集
+const BAD = new Set();
+const isRate = e => /rate.?limit|too many|throttl/i.test(String(e && e.message || e));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function gqlRetry(token, id, body) {
+  for (let i = 0; ; i++) {
+    try { return await gql(token, id, body); } catch (e) {
+      if (!isRate(e) || i >= 2) throw e;
+      await sleep(1500 * (i + 1));
+    }
+  }
+}
+
 async function oneAccount(a, T) {
   const { token, id } = a;
   const warn = [];
-  const q = (name, bodies) => tryQ(token, id, bodies).catch(e => { warn.push(name + '：' + e.message); return null; });
-
-  const [W, CPU, PG, KV, KVS, D1, D1S, DO, R2, R2S] = await Promise.all([
-    q('Worker', [
+  const DS = [
+    ['Worker', 'w', [
       `w:workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:"${T.T7}"}){sum{requests errors}dimensions{datetimeHour scriptName}}`,
       `w:workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:"${T.T0}"}){sum{requests errors}dimensions{datetimeHour scriptName}}`,
-    ]),
-    q('CPU', [`c:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:"${T.T0}"}){quantiles{cpuTimeP50 cpuTimeP99}dimensions{scriptName}}`]),
-    q('Pages', [
+    ]],
+    ['CPU', 'c', [`c:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:"${T.T0}"}){quantiles{cpuTimeP50 cpuTimeP99}dimensions{scriptName}}`]],
+    ['Pages', 'p', [
       `p:pagesFunctionsInvocationsAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D7}"}){sum{requests}dimensions{date}}`,
       `p:pagesFunctionsInvocationsAdaptiveGroups(limit:10000,filter:{datetime_geq:"${T.T7}"}){sum{requests}dimensions{date}}`,
-    ]),
-    q('KV', [`k:kvOperationsAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D7}"}){sum{requests}dimensions{date actionType}}`]),
-    q('KV存储', [`s:kvStorageAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D1}"}){max{byteCount keyCount}dimensions{date namespaceId}}`]),
-    q('D1', [`d:d1AnalyticsAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D7}"}){sum{rowsRead rowsWritten}dimensions{date}}`]),
-    q('D1存储', [`e:d1StorageAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D1}"}){max{databaseSizeBytes}dimensions{date databaseId}}`]),
-    q('DO', [
+    ]],
+    ['KV', 'k', [`k:kvOperationsAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D7}"}){sum{requests}dimensions{date actionType}}`]],
+    ['KV存储', 's', [`s:kvStorageAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D1}"}){max{byteCount keyCount}dimensions{date namespaceId}}`]],
+    ['D1', 'd', [`d:d1AnalyticsAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D7}"}){sum{rowsRead rowsWritten}dimensions{date}}`]],
+    ['D1存储', 'e', [`e:d1StorageAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D1}"}){max{databaseSizeBytes}dimensions{date databaseId}}`]],
+    ['DO', 'o', [
       `o:durableObjectsInvocationsAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D7}"}){sum{requests}dimensions{date}}`,
       `o:durableObjectsInvocationsAdaptiveGroups(limit:10000,filter:{datetime_geq:"${T.T7}"}){sum{requests}dimensions{date}}`,
-    ]),
-    q('R2', [`r:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:"${T.TM}"}){sum{requests}dimensions{actionType}}`]),
-    q('R2存储', [
+    ]],
+    ['R2', 'r', [`r:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:"${T.TM}"}){sum{requests}dimensions{actionType}}`]],
+    ['R2存储', 't', [
       `t:r2StorageAdaptiveGroups(limit:10000,filter:{datetime_geq:"${T.T2}"}){max{payloadSize metadataSize}dimensions{datetime bucketName}}`,
       `t:r2StorageAdaptiveGroups(limit:10000,filter:{date_geq:"${T.D1}"}){max{payloadSize metadataSize}dimensions{date bucketName}}`,
-    ]),
-  ]);
+    ]],
+  ];
+  // 每个数据集选一种还没失败过的写法
+  const pick = ds => ds[2].findIndex((_, i) => !BAD.has(id + '/' + ds[1] + i));
+  const R = {};
+  let rateErr = null;
+
+  // 先合成一次查询（Cloudflare 对同时发很多查询会限流）
+  let use = DS.filter(ds => pick(ds) >= 0);
+  let lastErr = null;
+  // 报错里点了名的数据集换下一种写法再合并查，最多 4 次
+  for (let n = 0; n < 4 && use.length; n++) {
+    try {
+      const got = await gqlRetry(token, id, use.map(ds => ds[2][pick(ds)]).join(' '));
+      for (const ds of use) R[ds[1]] = got;
+      lastErr = null;
+      break;
+    } catch (e) {
+      lastErr = e;
+      if (isRate(e)) break;
+      let named = use.filter(ds => (e.aliases || []).includes(ds[1]));
+      if (!named.length) named = use.filter(ds => e.message.includes(ds[2][pick(ds)].split('(')[0].split(':')[1]));
+      if (!named.length) break;
+      for (const ds of named) BAD.add(id + '/' + ds[1] + pick(ds));
+      use = DS.filter(ds => pick(ds) >= 0);
+    }
+  }
+  if (lastErr) {
+    const e = lastErr;
+    if (isRate(e)) rateErr = e;
+    else {
+      // 有写法不支持：一个一个查，查出是哪个，记下来
+      for (const ds of use) {
+        for (let i = pick(ds); i >= 0 && i < ds[2].length; i++) {
+          if (BAD.has(id + '/' + ds[1] + i)) continue;
+          try { R[ds[1]] = await gqlRetry(token, id, ds[2][i]); break; } catch (e2) {
+            if (isRate(e2)) { rateErr = e2; break; }
+            if (/unknown|cannot query|does not exist|not found|undefined field|unknown argument/i.test(e2.message)) BAD.add(id + '/' + ds[1] + i);
+            if (i === ds[2].length - 1) warn.push(ds[0] + '：' + e2.message);
+          }
+        }
+        if (rateErr) break;
+        await sleep(250);
+      }
+    }
+  }
+  if (rateErr && !R.w) {
+    return { name: a.name, ok: false, err: 'Cloudflare 说查得太频繁（限流），过几分钟再刷新', rate: true, items: [] };
+  }
+  if (rateErr) warn.push('有几项被限流没读到，过几分钟再刷新');
+  const W = R.w, CPU = R.c, PG = R.p, KV = R.k, KVS = R.s, D1 = R.d, D1S = R.e, DO = R.o, R2 = R.r, R2S = R.t;
+  if (!W && !warn.some(x => x.startsWith('Worker：'))) warn.push('Worker：没读到');
 
   if (!W) {
     const m = warn.find(x => x.startsWith('Worker：')) || '';
@@ -413,7 +505,7 @@ function render(d){
    '<div class="axis"><span style="text-align:left">8点</span><span>14点</span><span>20点</span><span>2点</span><span style="text-align:right">8点</span></div>'}
   if(a.scripts&&a.scripts.length){h+='<div class="sec">今天各个 Worker</div><table class="tbl"><tr><th>名字</th><th>请求</th><th>出错</th><th>CPU 中位/慢</th></tr>'+
    a.scripts.map(s=>'<tr><td>'+esc(s.name)+'</td><td>'+fmt(s.req)+'</td><td>'+(s.err?'<span class="err">'+fmt(s.err)+'</span>':'0')+'</td><td'+(s.cpu99>10?' class="err"':'')+'>'+(s.cpu50!=null?s.cpu50.toFixed(1)+' / '+s.cpu99.toFixed(1)+' ms':'-')+'</td></tr>').join('')+'</table>'}
-  if(a.warn&&a.warn.length)h+='<p class="note">有几项没读到：'+esc(a.warn.join('；'))+'</p>';
+  if(a.warn&&a.warn.length)h+='<p class="note">'+esc(a.warn.join('；'))+'</p>';
   h+='</div>'}
  h+='<div class="card"><h2>放到「阿波」小组件</h2><p class="sub" style="margin:0 0 10px">点下面按钮复制小组件地址，再到「阿波」→ 设置 → Cloudflare 用量里粘贴，或者长按小组件 → 编辑小组件里粘贴。</p><button onclick="copyW()">复制小组件地址</button></div>';
  h+='<p class="note">数字来自 Cloudflare 的分析接口，一般晚几分钟，部分是抽样估算，和后台显示可能差一点。「预计」是按最近几小时的速度推算到北京时间明早 8 点。CPU「慢」= 最慢的 1% 请求用的时间，免费版每次限 10 毫秒左右，超过太多会报错。· v'+d.v+'</p>';
