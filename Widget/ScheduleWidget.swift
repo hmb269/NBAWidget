@@ -21,7 +21,6 @@ struct NBAWidgetBundle: WidgetBundle {
         MealTomorrowWidget()
         WaterWidget()
         PillWidget()
-        CFUsageWidget()
 #endif
     }
 }
