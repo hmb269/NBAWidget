@@ -777,6 +777,7 @@ struct SettingsView: View {
             WaterSettingsCard()
             PillSettingsCard()
             RefreshSettingsCard()
+            CFUsageSettingsCard()
             LotteryAISettingsCard()
             backupCard
             settingsTail
@@ -792,7 +793,7 @@ struct SettingsView: View {
 #if LITE
     static let widgetHelp = "长按桌面空白处 → 编辑 → 添加小组件 → 搜索「阿波精简版」，可以选健康、空气、喝水和吃药。\n所有小组件点空白处都只刷新，不会打开 App。"
 #else
-    static let widgetHelp = "长按桌面空白处 → 编辑 → 添加小组件 → 搜索「阿波」，可以选 NBA、健康和血糖。\n所有小组件点空白处都只刷新，不会打开 App。\n湖人、76人的比赛排在最上面，队名显示为红色。"
+    static let widgetHelp = "长按桌面空白处 → 编辑 → 添加小组件 → 搜索「阿波」，可以选 NBA、健康、血糖和 Cloudflare 用量。\n所有小组件点空白处都只刷新，不会打开 App。\n湖人、76人的比赛排在最上面，队名显示为红色。"
 #endif
 
     @ViewBuilder

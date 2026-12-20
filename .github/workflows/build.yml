@@ -6,6 +6,8 @@ on:
     # 只改菜单（menu/menu.json）不用重新编译 App
     paths-ignore:
       - "menu/**"
+      # Cloudflare 用量网页（Worker 源码），不用编译 App
+      - "cfusage/**"
   workflow_dispatch:
     inputs:
       runner:
