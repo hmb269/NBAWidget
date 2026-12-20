@@ -3,7 +3,7 @@
 // 需要的变量（Worker → 设置 → 变量和机密）：
 //   ACCOUNTS  机密。每行一个账号：名字 账号ID Token（账号ID可省略，Token 能看到的账号会自动列出来）
 //   KEY       机密。访问密码，自己随便定，网页和小组件都要用
-const VER = '1.1';
+const VER = '1.2';
 
 // 免费额度（Workers Free 计划）。每天的额度在 UTC 0 点 = 北京时间 8 点清零
 const LIM = {
@@ -36,7 +36,36 @@ export default {
     if (url.pathname === '/favicon.ico') return new Response(null, { status: 204 });
     return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   },
+  // 定时任务（Cron）：后台定时查一次存进 KV，网页和小组件直接读，不用每次都去问 Cloudflare
+  async scheduled(evt, env, ctx) {
+    ctx.waitUntil(cronRun(env));
+  },
 };
+
+async function cronRun(env) {
+  const accts = parseAccounts(env);
+  if (!accts.length) return;
+  const ck = 'v' + VER + ':' + (await sha(JSON.stringify(accts)));
+  const data = await collect(accts, env, ck);
+  data.src = 'cron';
+  await saveSnap(env, ck, data, true);
+}
+
+// ---------- KV 快照（绑定了名叫 CFYL 的 KV 才用） ----------
+const SNAP_FRESH = 20 * 60e3;
+let SNAPW = 0;
+async function getSnap(env, ck) {
+  if (!env.CFYL) return null;
+  try { return await env.CFYL.get('snap:' + ck, 'json'); } catch (e) { return null; }
+}
+async function saveSnap(env, ck, data, force) {
+  if (!env.CFYL) return;
+  // 网页触发的最多 10 分钟写一次，省 KV 写额度
+  if (!force && Date.now() - SNAPW < 10 * 60e3) return;
+  if (!data.accounts.some(a => a.ok && !a.stale)) return;
+  SNAPW = Date.now();
+  try { await env.CFYL.put('snap:' + ck, JSON.stringify(data), { expirationTtl: 3 * 86400 }); } catch (e) {}
+}
 
 function json(o, status = 200) {
   return new Response(JSON.stringify(o), {
@@ -65,9 +94,14 @@ async function api(req, env, url) {
       if (hit) data = await hit.json();
     } catch (e) {}
   }
+  if (!data && !fresh) {
+    const sn = await getSnap(env, ck);
+    if (sn && now - Date.parse(sn.at) < SNAP_FRESH) data = sn;
+  }
   if (!data) {
-    data = await collect(accts);
+    data = await collect(accts, env, ck, req.cf && req.cf.colo);
     MEM = { key: ck, at: now, data };
+    await saveSnap(env, ck, data, false);
     try {
       await caches.default.put(cacheReq, new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=' + CACHE_SEC } }));
     } catch (e) {}
@@ -128,17 +162,29 @@ async function expand(accts) {
 }
 
 // ---------- GraphQL ----------
+let ACCT_RL = true; // 按账号算限额（Cloudflare 支持的话），不和你别的工具共用一份
 async function gql(token, acct, body) {
   const query = `{viewer{accounts(filter:{accountTag:"${acct}"}){${body}}}}`;
-  const r = await fetch('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST',
-    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-    body: JSON.stringify({ query }),
-  });
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  if (ACCT_RL) headers['x-rate-limit-type'] = 'account-based';
+  const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers, body: JSON.stringify({ query }) });
   const j = await r.json().catch(() => null);
-  if (!j) throw new Error('HTTP ' + r.status);
+  const ray = r.headers.get('cf-ray') || '';
+  if (!j) {
+    if (ACCT_RL && r.status === 400) { ACCT_RL = false; try { return await gql(token, acct, body); } catch (e2) { ACCT_RL = true; throw e2; } }
+    const e = new Error('HTTP ' + r.status); e.status = r.status; e.ray = ray; throw e;
+  }
   if (j.errors && j.errors.length) {
+    // 按账号限额的请求头万一不被接受：去掉再试一次，成功就以后都不带
+    const em = JSON.stringify(j.errors);
+    if (ACCT_RL && !/rate.?limit|throttl|budget|unknown|cannot query|does not exist|not found|undefined field|argument/i.test(em) || ACCT_RL && /rate.?limit.?type|account.?based/i.test(em)) {
+      ACCT_RL = false;
+      try { return await gql(token, acct, body); } catch (e2) { ACCT_RL = true; throw e2; }
+    }
     const err = new Error(j.errors.map(e => e.message).join('；'));
+    err.status = r.status; err.ray = ray;
+    err.code = j.errors.map(e => e.code || (e.extensions && e.extensions.code)).filter(Boolean).join(',');
+    err.retryAfter = +r.headers.get('retry-after') || 0;
     // 出错的是哪个别名（viewer.accounts.0.<别名>）
     err.aliases = j.errors.map(e => Array.isArray(e.path) ? e.path[3] : null).filter(Boolean);
     throw err;
@@ -163,9 +209,16 @@ async function saveLast(id, r, at) {
   LASTMEM[id] = { at, r };
   try { await caches.default.put(new Request('https://cfyl.cache/last/' + id), new Response(JSON.stringify({ at, r }), { headers: { 'cache-control': 'max-age=86400' } })); } catch (e) {}
 }
-async function loadLast(id, t0) {
+// 先找本机的，再找 KV 快照里同一个账号的（快照是后台定时任务存的，换机房也读得到）
+async function loadLast(env, ck, id, t0) {
   let v = LASTMEM[id];
   if (!v) { try { const h = await caches.default.match(new Request('https://cfyl.cache/last/' + id)); if (h) v = await h.json(); } catch (e) {} }
+  if ((!v || v.at < t0) && ck) {
+    const sn = await getSnap(env, ck);
+    const x = sn && sn.accounts.find(a => a.id === id && a.ok && !a.stale);
+    const at = sn ? Date.parse(sn.at) : 0;
+    if (x && (!v || at > v.at)) v = { at, r: x };
+  }
   return v && v.at >= t0 ? JSON.parse(JSON.stringify(v)) : null;
 }
 const bjTime = t => new Date(t + 8 * 36e5).toISOString().slice(11, 16);
@@ -173,7 +226,7 @@ const bjTime = t => new Date(t + 8 * 36e5).toISOString().slice(11, 16);
 const ymd = t => new Date(t).toISOString().slice(0, 10);
 const iso = t => new Date(t).toISOString().slice(0, 19) + 'Z';
 
-async function collect(accts0) {
+async function collect(accts0, env, ck, colo) {
   const now = Date.now();
   const t0 = Math.floor(now / 864e5) * 864e5;          // 今天 UTC 0 点（北京时间 8 点）
   const t7 = t0 - 6 * 864e5;
@@ -188,11 +241,14 @@ async function collect(accts0) {
     if (a.err) { results.push({ name: a.name, ok: false, err: a.err, items: [] }); continue; }
     let r;
     try { r = await oneAccount(a, T); } catch (e) { r = { name: a.name, ok: false, err: '出错了：' + e.message, rate: isRate(e), items: [] }; }
+    r.id = a.id;
     if (r.ok) await saveLast(a.id, r, T.now);
     else if (r.rate) {
-      const old = await loadLast(a.id, T.t0);
-      if (old) { old.r.stale = old.at; old.r.warn = ['Cloudflare 限流，先显示 ' + bjTime(old.at) + ' 的数据，过几分钟再刷新']; r = old.r; }
+      r.err = rateText(r.rateErr, env, colo);
+      const old = await loadLast(env, ck, a.id, T.t0);
+      if (old) { old.r.stale = old.at; old.r.warn = ['刚才去查被 Cloudflare 限流，先显示 ' + bjTime(old.at) + ' 读到的数据']; r = old.r; }
     }
+    delete r.rateErr;
     results.push(r);
   }
   if (accts.length > 5) results.push({ name: '其余账号', ok: false, err: '一次最多看 5 个账号，多的请再部署一个', items: [] });
@@ -202,7 +258,7 @@ async function collect(accts0) {
     const score = LEVEL_RANK[it.level] * 10 + Math.max(it.pct, it.ppct);
     if (!worst || score > worst.score) worst = { score, level: it.level, label: it.label, pct: it.pct, ppct: it.ppct, account: a.name };
   }
-  return { v: VER, at: new Date(now).toISOString(), reset: new Date(t0 + 864e5).toISOString(), dayStart: new Date(t0).toISOString(), accounts: results, worst };
+  return { v: VER, kv: !!(env && env.CFYL), at: new Date(now).toISOString(), reset: new Date(t0 + 864e5).toISOString(), dayStart: new Date(t0).toISOString(), accounts: results, worst };
 }
 
 // 哪些写法这个账号不支持（记住，下次合并查询时跳过）。键：账号ID/数据集
@@ -210,13 +266,26 @@ const BAD = new Set();
 const isRate = e => /rate.?limit|too many|throttl/i.test(String(e && e.message || e));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// 两种限流：
+//  - 「Rate limited… throttling your request speed」（代码 971）：Cloudflare 接口按出口 IP 限速，
+//    Worker 出去的 IP 是很多人共用的，别人用得多你也会被拦，等几秒常常就好 → 多试几次
+//  - 「rate limiter budget depleted」：你这个账号 5 分钟内查太多了，要等 5 分钟 → 不重试
+const isBudget = e => /budget/i.test(String(e && (e.message + ' ' + (e.code || ''))));
 async function gqlRetry(token, id, body) {
+  const waits = [1500, 3000, 5000]; // 加起来不到 10 秒，小组件等得起
   for (let i = 0; ; i++) {
     try { return await gql(token, id, body); } catch (e) {
-      if (!isRate(e) || i >= 2) throw e;
-      await sleep(1500 * (i + 1));
+      if (!isRate(e) || isBudget(e) || i >= waits.length) throw e;
+      await sleep(Math.min(10000, Math.max(waits[i], (e.retryAfter || 0) * 1000)));
     }
   }
+}
+function rateText(e, env, colo) {
+  const m = String(e && e.message || '');
+  const ray = e && e.ray ? e.ray.split('-').pop() : (colo || '');
+  if (isBudget(e)) return '这个账号 5 分钟内查得太多，Cloudflare 让等 5 分钟再查';
+  return 'Cloudflare 接口暂时拦住了（' + (e && e.code ? '代码 ' + e.code + '，' : '') + (ray ? '机房 ' + ray + '，' : '') + '多次重试都没过）。这是 Cloudflare 按共用出口 IP 限速，不是你用超了。' +
+    (env && env.CFYL ? '后台定时任务会自己再查，过一会儿再看。' : '按说明给 Worker 加上 KV 和定时任务，就由后台去查，基本不会再碰到。') + (m && !/rate limited/i.test(m) ? '（' + m + '）' : '');
 }
 
 async function oneAccount(a, T) {
@@ -291,7 +360,7 @@ async function oneAccount(a, T) {
     }
   }
   if (rateErr && !R.w) {
-    return { name: a.name, ok: false, err: 'Cloudflare 说查得太频繁（限流），过几分钟再刷新', rate: true, items: [] };
+    return { name: a.name, ok: false, err: '', rate: true, rateErr, items: [] };
   }
   if (rateErr) warn.push('有几项被限流没读到，过几分钟再刷新');
   const W = R.w, CPU = R.c, PG = R.p, KV = R.k, KVS = R.s, D1 = R.d, D1S = R.e, DO = R.o, R2 = R.r, R2S = R.t;
@@ -489,6 +558,7 @@ function render(d){
  for(const a of d.accounts){
   h+='<div class="card"><h2><span>'+esc(a.name)+'</span>'+(a.ok&&a.errToday?'<span class="chip c-warn">今天出错 '+fmt(a.errToday)+' 次</span>':'')+'</h2>';
   if(!a.ok){h+='<p class="err">'+esc(a.err)+'</p></div>';continue}
+  if(a.stale)h+='<p class="note" style="margin-top:0">'+esc((a.warn||[]).join('；'))+'</p>';
   for(const it of a.items){
    const per=it.period==='day'?'今天':it.period==='month'?'本月':'总共';
    const hint=it.period==='total'?'存储上限 '+fmt(it.limit,it.unit):('预计'+(it.period==='day'?'今天':'本月')+' '+fmt(it.proj,it.unit)+'（'+pct(it.ppct)+'）');
@@ -505,10 +575,10 @@ function render(d){
    '<div class="axis"><span style="text-align:left">8点</span><span>14点</span><span>20点</span><span>2点</span><span style="text-align:right">8点</span></div>'}
   if(a.scripts&&a.scripts.length){h+='<div class="sec">今天各个 Worker</div><table class="tbl"><tr><th>名字</th><th>请求</th><th>出错</th><th>CPU 中位/慢</th></tr>'+
    a.scripts.map(s=>'<tr><td>'+esc(s.name)+'</td><td>'+fmt(s.req)+'</td><td>'+(s.err?'<span class="err">'+fmt(s.err)+'</span>':'0')+'</td><td'+(s.cpu99>10?' class="err"':'')+'>'+(s.cpu50!=null?s.cpu50.toFixed(1)+' / '+s.cpu99.toFixed(1)+' ms':'-')+'</td></tr>').join('')+'</table>'}
-  if(a.warn&&a.warn.length)h+='<p class="note">'+esc(a.warn.join('；'))+'</p>';
+  if(!a.stale&&a.warn&&a.warn.length)h+='<p class="note">'+esc(a.warn.join('；'))+'</p>';
   h+='</div>'}
  h+='<div class="card"><h2>放到「阿波」小组件</h2><p class="sub" style="margin:0 0 10px">点下面按钮复制小组件地址，再到「阿波」→ 设置 → Cloudflare 用量里粘贴，或者长按小组件 → 编辑小组件里粘贴。</p><button onclick="copyW()">复制小组件地址</button></div>';
- h+='<p class="note">数字来自 Cloudflare 的分析接口，一般晚几分钟，部分是抽样估算，和后台显示可能差一点。「预计」是按最近几小时的速度推算到北京时间明早 8 点。CPU「慢」= 最慢的 1% 请求用的时间，免费版每次限 10 毫秒左右，超过太多会报错。· v'+d.v+'</p>';
+ h+='<p class="note">数字来自 Cloudflare 的分析接口，一般晚几分钟，部分是抽样估算，和后台显示可能差一点。「预计」是按最近几小时的速度推算到北京时间明早 8 点。CPU「慢」= 最慢的 1% 请求用的时间，免费版每次限 10 毫秒左右，超过太多会报错。'+(d.kv?'后台每 15 分钟自动查一次。':'')+' · v'+d.v+'</p>';
  $('#app').innerHTML=h}
 function copyW(){const u=location.origin+'/api/usage?w=1&k='+encodeURIComponent(KEY);navigator.clipboard.writeText(u).then(()=>tip('已复制'),()=>prompt('复制这个地址',u))}
 load();setInterval(()=>{if(!document.hidden)load()},300000);
