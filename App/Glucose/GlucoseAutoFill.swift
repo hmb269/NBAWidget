@@ -29,7 +29,8 @@ enum GlucoseAutoFill {
             let label = tags[r.id] ?? GlucoseTags.auto(r)
             guard let kind = GlucoseKind.of(label), kind != .fasting else { continue }
             var did = false
-            if (foods[r.id] ?? []).isEmpty, let d = dishes(for: r, label: label) {
+            // 菜谱功能去掉了：不再按菜谱自动填菜，只补饭后运动量
+            if false, (foods[r.id] ?? []).isEmpty, let d = dishes(for: r, label: label) {
                 GlucoseFoods.set(d, for: r.id)
                 did = true
             }

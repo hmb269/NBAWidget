@@ -78,6 +78,7 @@ enum LotteryTickets {
         if let d = try? JSONEncoder().encode(list) { try? d.write(to: url, options: .atomic) }
         AutoBackup.schedule()
         NotificationCenter.default.post(name: .lotteryTicketsChanged, object: nil)
+        LotteryPush.scheduleSync()     // 同步到路由器，开奖后中了推企业微信
     }
 
     /// 存一张票，返回它的 id。

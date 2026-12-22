@@ -162,7 +162,7 @@ struct RootView: View {
     }
 #else
     private let tabs: [(String, String)] = [
-        ("健康", "heart.fill"), ("血糖", "drop.fill"), ("菜谱", "fork.knife"), ("彩票", "ticket.fill"), ("NBA", "basketball.fill"), ("设置", "gearshape.fill")
+        ("健康", "heart.fill"), ("血糖", "drop.fill"), ("彩票", "ticket.fill"), ("NBA", "basketball.fill"), ("设置", "gearshape.fill")
     ]
 #endif
 
@@ -176,11 +176,10 @@ struct RootView: View {
 #else
             NavigationStack { HealthHomeView() }.tag(0)
             NavigationStack { GlucoseView() }.tag(1)
-            NavigationStack { MealPlanView() }.tag(2)
             // 只有正在看的页面才联网刷新
-            NavigationStack { LotteryView(isActive: tab == 3) }.tag(3)
-            NavigationStack { NBAView(isActive: tab == 4) }.tag(4)
-            NavigationStack { SettingsView() }.tag(5)
+            NavigationStack { LotteryView(isActive: tab == 2) }.tag(2)
+            NavigationStack { NBAView(isActive: tab == 3) }.tag(3)
+            NavigationStack { SettingsView() }.tag(4)
 #endif
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
@@ -197,9 +196,7 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openGlucoseTab)) { _ in
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = 1 }
         }
-        // 点「今日菜单」小组件 → 打开菜谱页
         .onOpenURL { url in
-            if url.scheme == "abo", url.host == "meal" { tab = 2 }
             if url.scheme == "abo", url.host == "weigh" { weighing = true }
         }
         .sheet(isPresented: $weighing) {
@@ -208,6 +205,9 @@ struct RootView: View {
 #endif
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { AutoBackup.run() }
+#if !LITE
+            if phase == .active { LotteryPush.scheduleSync() }
+#endif
         }
     }
 
@@ -778,6 +778,7 @@ struct SettingsView: View {
             PillSettingsCard()
             RefreshSettingsCard()
             LotteryAISettingsCard()
+            LotteryPushCard()
             backupCard
             settingsTail
         }
